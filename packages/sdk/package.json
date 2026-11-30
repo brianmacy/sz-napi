@@ -30,6 +30,6 @@
     "@senzing/types": ">=4.5.0-0"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.5"
+    "@napi-rs/cli": "^3.10.12"
   }
 }
