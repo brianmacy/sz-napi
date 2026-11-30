@@ -27,6 +27,6 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.5"
+    "@napi-rs/cli": "^3.10.12"
   }
 }
