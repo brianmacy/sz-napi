@@ -13,12 +13,13 @@ import { addDataSource } from "@senzing/configtool";
 
 // -- Platform detection -------------------------------------------------------
 const isMac = process.platform === "darwin";
-export const senzingDir = isMac
-  ? "/opt/homebrew/opt/senzing/er"
-  : "/opt/senzing/er";
-export const supportDir = isMac
-  ? "/opt/homebrew/opt/senzing/data"
-  : "/opt/senzing/data";
+// SENZING_DIR (the `er` directory, or a G2 build's dist) overrides the platform default.
+export const senzingDir =
+  process.env.SENZING_DIR ?? (isMac ? "/opt/homebrew/opt/senzing/er" : "/opt/senzing/er");
+// An install keeps the support data beside `er`; a G2 build's dist keeps it inside.
+export const supportDir = existsSync(`${senzingDir}/data`)
+  ? `${senzingDir}/data`
+  : `${senzingDir}/../data`;
 export const schemaFile = `${senzingDir}/resources/schema/szcore-schema-sqlite-create.sql`;
 
 export interface SnippetEnv {
