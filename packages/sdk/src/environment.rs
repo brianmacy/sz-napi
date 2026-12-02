@@ -96,6 +96,11 @@ impl SzEnvironmentWrapper {
     /// Destroys the environment, closing its session, and releases native resources.
     ///
     /// Every engine, config manager and diagnostic from it then fails with `SzSessionClosedError`.
+    ///
+    /// A call still in flight at `PIPELINE.SESSION_CLOSE_TIMEOUT_MS` fails the destroy with
+    /// `SzRetryableError` (SENZ9832); nothing is dropped, so call `destroy()` again once the call
+    /// returns. The session is never closed on its own (`SzSessionCore::close`): it is dropped only
+    /// after a destroy succeeded, when its handle is already closed.
     #[napi]
     pub fn destroy(&mut self) -> napi::Result<()> {
         let env = self.inner.as_ref().ok_or_else(destroyed_error)?;

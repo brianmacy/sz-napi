@@ -146,6 +146,10 @@ declare module './index' {
      * Destroys the environment, closes its session and releases native resources. Engines,
      * config managers and diagnostics obtained earlier then throw {@link SzSessionClosedError}.
      *
+     * If a call (from any thread) is still in flight when `PIPELINE.SESSION_CLOSE_TIMEOUT_MS`
+     * runs out, this throws `SzRetryableError` (SENZ9832) and the environment stays as it was:
+     * call `destroy()` again once that call returns.
+     *
      * @example Always destroy in a finally block
      * ```typescript
      * const env = new SzEnvironment("myApp", settings);
