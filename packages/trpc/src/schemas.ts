@@ -199,3 +199,7 @@ export const checkRepositoryPerformance = z.object({
 export const getFeature = z.object({
   featureId: z.number(),
 });
+
+export const purgeRepository = z.object({
+  expectedRepositoryId: z.string(),
+});

@@ -46,9 +46,15 @@ impl SzDiagnosticWrapper {
 
     /// Purges all entity data from the repository while preserving configuration.
     ///
+    /// `expected_repository_id` must be the `repositoryId` that `getRepositoryInfo()` reports for
+    /// this repository; another ID is refused (SENZ9825), so a purge cannot hit the wrong
+    /// repository.
+    ///
     /// Warning: This permanently deletes all entity resolution data.
     #[napi]
-    pub fn purge_repository(&self) -> napi::Result<()> {
-        self.inner.purge_repository().map_err(sz_error_to_napi)
+    pub fn purge_repository(&self, expected_repository_id: String) -> napi::Result<()> {
+        self.inner
+            .purge_repository(&expected_repository_id)
+            .map_err(sz_error_to_napi)
     }
 }

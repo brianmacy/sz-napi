@@ -9,5 +9,9 @@ export interface SzDiagnostic {
   checkRepositoryPerformance(secondsToRun: number): Promise<JsonString>;
   getFeature(featureId: number): Promise<JsonString>;
   getRepositoryInfo(): Promise<JsonString>;
-  purgeRepository(): Promise<void>;
+  /**
+   * Purges all entity data. `expectedRepositoryId` must be the `repositoryId`
+   * that `getRepositoryInfo()` reports for this repository (Senzing v5).
+   */
+  purgeRepository(expectedRepositoryId: string): Promise<void>;
 }

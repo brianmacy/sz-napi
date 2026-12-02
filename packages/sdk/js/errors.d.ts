@@ -189,6 +189,45 @@ export class SzReplaceConflictError extends SzError {}
 export class SzEnvironmentDestroyedError extends SzError {}
 
 /**
+ * The session is closed (SENZ9818). Senzing v5 runs every engine, config
+ * manager and diagnostic on a session; {@link SzEnvironment.destroy} closes it,
+ * so those objects throw this error afterwards.
+ *
+ * @example
+ * ```typescript
+ * const engine = env.getEngine();
+ * env.destroy();
+ * try {
+ *   engine.getRecord("CUSTOMERS", "1001"); // Throws!
+ * } catch (e) {
+ *   if (e instanceof SzSessionClosedError) {
+ *     console.log("Session closed: create a new SzEnvironment");
+ *   }
+ * }
+ * ```
+ *
+ * @see {@link https://github.com/brianmacy/sz-napi/tree/main/docs/guides/error-handling.md | Error Handling Guide}
+ */
+export class SzSessionClosedError extends SzError {}
+
+/**
+ * Too many sessions are open at once (SENZ9819, `PIPELINE.MAX_CONCURRENT_SESSIONS`).
+ */
+export class SzSessionCapReachedError extends SzError {}
+
+/**
+ * The session is faulted (SENZ9824), or its close timed out with a call still
+ * in flight (SENZ9833): it refuses every call until it is closed.
+ */
+export class SzSessionFaultedError extends SzError {}
+
+/**
+ * A session close or environment destroy was made from inside a call on that
+ * session (SENZ9820); the close completes when that call exits.
+ */
+export class SzCloseInCallError extends SzError {}
+
+/**
  * Converts an error thrown by the native module into the matching typed
  * {@link SzError} subclass. The native message is expected to start with a
  * bracketed code such as `[SZ_NOT_FOUND]`; that code selects the class (for

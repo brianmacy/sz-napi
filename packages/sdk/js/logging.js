@@ -92,7 +92,7 @@ function addChecks(NativeClass, checks) {
 }
 
 // A registration collected without unregister() / leak() stays registered natively (GC never
-// unregisters: it can run while engine threads log, which is unsafe on Senzing 4.5.0). Warn, so
+// unregisters: a registration's lifetime is explicit, never tied to when GC runs). Warn, so
 // the silent leak is visible. Diagnostic only: it does not change what stays registered.
 const collected = new FinalizationRegistry((minLevel) => {
   process.emitWarning(

@@ -1,4 +1,4 @@
-//! NAPI wrapper for Senzing native logging (`SzLogging`, libSzLogging, Senzing 4.5.0).
+//! NAPI wrapper for Senzing native logging (`SzLogging`, the Senzing v5 libSzLogging API).
 //!
 //! All logging state lives in native libSzLogging, exactly as in `sz-rust-sdk`: this module keeps
 //! no registry, dispatcher or formatter. Each JS registration is one native registration whose
@@ -12,8 +12,8 @@
 //! - **Weak:** the function is unref'd, so a registration never keeps the process alive; records
 //!   still queued when the process exits are discarded.
 //! - **Environment gone:** once the registering JS environment is torn down (a worker exited), the
-//!   closure returns before copying the record. The native registration itself stays: removing it
-//!   from an environment-teardown hook could race engine threads, which is unsafe on 4.5.0.
+//!   closure returns before copying the record. The native registration itself stays until the
+//!   JS registration is unregistered (a registration's lifetime is always explicit).
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -100,17 +100,18 @@ pub struct JsLogRecord {
     /// The module name: native's module up to its last `:` (for `szstatic:82eb15f5faba9bab`,
     /// `szstatic`).
     pub module: String,
-    /// The thread hash after the last `:` of native's module, if present. The per-thread handle on
-    /// Senzing 4.5.0: records from one thread share it.
+    /// The thread hash after the last `:` of native's module, if present: records from one thread
+    /// share it.
     pub thread_hash: Option<String>,
     /// The message exactly as native formatted it for this registration.
     pub message: String,
-    /// When native logged the message: UTC nanoseconds since the Unix epoch. `undefined` until
-    /// Senzing >= 4.5.1 / 4.6.0 (the 4.5.0 callback does not receive the time).
+    /// When native logged the message: UTC nanoseconds since the Unix epoch.
     pub timestamp_ns: Option<BigInt>,
-    /// OS id of the thread that logged the message. `undefined` until Senzing >= 4.5.1 / 4.6.0; use
-    /// `threadHash` on 4.5.0.
+    /// OS id of the thread that logged the message.
     pub thread_id: Option<BigInt>,
+    /// The name of the session the message was logged for (the `SzEnvironment` module name);
+    /// `undefined` for a process-level message.
+    pub session: Option<String>,
 }
 
 impl JsLogRecord {
@@ -123,6 +124,7 @@ impl JsLogRecord {
             message: record.message().into_owned(),
             timestamp_ns: record.timestamp_ns().map(BigInt::from),
             thread_id: record.thread_id().map(BigInt::from),
+            session: record.session().map(std::borrow::Cow::into_owned),
         }
     }
 
@@ -140,6 +142,7 @@ impl JsLogRecord {
             message: entry.message,
             timestamp_ns,
             thread_id: entry.thread_id.map(BigInt::from),
+            session: entry.session,
         }
     }
 }
@@ -166,7 +169,7 @@ pub struct JsLogCallbackOptions {
 /// Destination of native's default output.
 ///
 /// `type` is `'STDERR'` (the native default), `'STDOUT'`, `'FILE'` (with `path`; `append: true`
-/// needs Senzing >= 4.5.1 / 4.6.0), `'NULL'` (discard; only registered callbacks receive
+/// keeps the existing content), `'NULL'` (discard; only registered callbacks receive
 /// messages) or `'CALLBACK'` (reported by `getDefaultOutput` only; install one with
 /// `setDefaultCallback`).
 #[napi(object, js_name = "SzLogOutput")]
@@ -179,7 +182,7 @@ pub struct JsLogOutput {
     pub kind: String,
     /// The file path, for `'FILE'`.
     pub path: Option<String>,
-    /// For `'FILE'`: keep the existing content instead of truncating (Senzing >= 4.5.1 / 4.6.0).
+    /// For `'FILE'`: keep the existing content instead of truncating.
     pub append: Option<bool>,
 }
 
@@ -363,9 +366,6 @@ impl SzLoggingWrapper {
     }
 
     /// Registers a callback for records logged on the calling OS thread only.
-    ///
-    /// Requires Senzing >= 4.5.1 / 4.6.0: on 4.5.0 this throws `SzConfigurationError` (4.5.0
-    /// accepts a thread-local registration but never delivers to it, GDEV-4960).
     #[napi(strict)]
     pub fn register_thread_local_callback(
         &self,
@@ -384,9 +384,6 @@ impl SzLoggingWrapper {
     }
 
     /// Captures the records logged on the calling thread until `finish()`.
-    ///
-    /// Requires Senzing >= 4.5.1 / 4.6.0 (thread-local delivery, GDEV-4960): on 4.5.0 this throws
-    /// `SzConfigurationError`.
     #[napi]
     pub fn capture_thread_logs(
         &self,
@@ -418,8 +415,8 @@ impl SzLoggingWrapper {
     /// Makes `callback` the default output, at `options.minLevel` and in `options.format`.
     ///
     /// There is no handle: the callback stays until `setDefaultOutput` or another
-    /// `setDefaultCallback` replaces it. On Senzing 4.5.0 a replaced callback is leaked (there is
-    /// no release hook), so set it once. It does not keep the process alive. `options.maxQueued`
+    /// `setDefaultCallback` replaces it (native then releases the replaced one). It does not keep
+    /// the process alive. `options.maxQueued`
     /// caps its queue; the dropped count is not observable (there is no handle).
     #[napi(strict)]
     pub fn set_default_callback(
@@ -437,9 +434,9 @@ impl SzLoggingWrapper {
             .map_err(sz_error_to_napi)
     }
 
-    /// Sets the default output. On Senzing 4.5.0 the default format resets to `'LEGACY'`, so call
-    /// `setDefaultFormat` after this. A `'FILE'` output is opened for append first (creating
-    /// missing parent directories) and throws `SzBadInputError` if it cannot be opened.
+    /// Sets the default output; the default format is kept. A `'FILE'` output creates missing
+    /// parent directories and throws `SzBadInputError` if native cannot open it (the previous
+    /// output is kept).
     #[napi]
     pub fn set_default_output(&self, output: JsLogOutput) -> napi::Result<()> {
         let output = output.into_output().map_err(sz_error_to_napi)?;
@@ -448,8 +445,7 @@ impl SzLoggingWrapper {
             .map_err(sz_error_to_napi)
     }
 
-    /// The current default output. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-    /// `SzConfigurationError` on 4.5.0).
+    /// The current default output.
     #[napi]
     pub fn get_default_output(&self) -> napi::Result<JsLogOutput> {
         self.inner
@@ -470,8 +466,7 @@ impl SzLoggingWrapper {
             .map_err(sz_error_to_napi)
     }
 
-    /// The default output's format. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-    /// `SzConfigurationError` on 4.5.0).
+    /// The default output's format.
     #[napi(ts_return_type = "'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'")]
     pub fn get_default_format(&self) -> napi::Result<String> {
         self.inner
@@ -494,8 +489,7 @@ impl SzLoggingWrapper {
             .map_err(sz_error_to_napi)
     }
 
-    /// The default output's level. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-    /// `SzConfigurationError` on 4.5.0).
+    /// The default output's level.
     #[napi(ts_return_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'")]
     pub fn get_default_log_level(&self) -> napi::Result<String> {
         self.inner
@@ -533,8 +527,8 @@ impl SzLogRegistrationWrapper {
 }
 
 impl Drop for SzLogRegistrationWrapper {
-    /// Garbage collection never unregisters: GC runs at arbitrary times, and on Senzing 4.5.0
-    /// unregistering while engine threads log is unsafe. An unreleased registration is leaked.
+    /// Garbage collection never unregisters: a registration's lifetime is explicit (`unregister`
+    /// or `leak`), never tied to when GC runs. An unreleased registration is leaked.
     fn drop(&mut self) {
         if let Some(registration) = self.inner.take() {
             registration.leak();
@@ -544,10 +538,8 @@ impl Drop for SzLogRegistrationWrapper {
 
 #[napi]
 impl SzLogRegistrationWrapper {
-    /// Unregisters the callback. Calling it again does nothing.
-    ///
-    /// On Senzing 4.5.0, call it only while no engine threads run (before the first engine
-    /// initialization or after `destroy()`). Records already queued are still delivered.
+    /// Unregisters the callback, at any time and from any thread (also from inside a callback).
+    /// Calling it again does nothing. Records already queued are still delivered.
     #[napi]
     pub fn unregister(&mut self) {
         drop(self.inner.take());
@@ -561,8 +553,7 @@ impl SzLogRegistrationWrapper {
         }
     }
 
-    /// Changes this callback's minimum level. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-    /// `SzConfigurationError` on 4.5.0).
+    /// Changes this callback's minimum level.
     #[napi]
     pub fn set_level(
         &self,
@@ -574,8 +565,7 @@ impl SzLogRegistrationWrapper {
         registration.set_level(level).map_err(sz_error_to_napi)
     }
 
-    /// This callback's current minimum level. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-    /// `SzConfigurationError` on 4.5.0).
+    /// This callback's current minimum level.
     #[napi(ts_return_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'")]
     pub fn get_level(&self) -> napi::Result<String> {
         let registration = self.inner.as_ref().ok_or_else(released)?;
@@ -596,8 +586,7 @@ impl SzLogRegistrationWrapper {
     }
 }
 
-/// Collects the records logged on the thread that created it until `finish()` (Senzing >= 4.5.1 /
-/// 4.6.0).
+/// Collects the records logged on the thread that created it until `finish()`.
 #[napi(js_name = "SzLogCapture")]
 pub struct SzLogCaptureWrapper {
     registration: Option<SzLogRegistration>,

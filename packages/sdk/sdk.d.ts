@@ -35,6 +35,10 @@ export {
   SzUnhandledError,
   SzReplaceConflictError,
   SzEnvironmentDestroyedError,
+  SzSessionClosedError,
+  SzSessionCapReachedError,
+  SzSessionFaultedError,
+  SzCloseInCallError,
   SzErrorOptions,
   mapToSzError,
 } from './js/errors';
@@ -105,7 +109,20 @@ export declare class SzExportIterator {
 declare module './index' {
   interface SzEnvironment {
     /**
-     * Creates a new SzEnvironment instance.
+     * Creates the process's Senzing environment and opens its session (Senzing v5).
+     *
+     * `settings` is the combined settings document, as in v4. The SDK splits it by group: the
+     * runtime groups (`PIPELINE`, `THRESHOLDS`, ...) initialize the environment, and the session
+     * groups (`SQL`, `HYBRID` and the cluster groups it names, `DATA_ENCRYPTION`, `ER`, `LDR`,
+     * `STORE`) open one session on that repository, named `moduleName`. Every engine, config
+     * manager and diagnostic from this environment runs on that session.
+     *
+     * The environment and its session are process-wide: another `new SzEnvironment(...)` in the
+     * same process (a worker thread, say) with the same settings shares them; different settings
+     * throw `SzConfigurationError`. Opening the session connects to the repository, so register
+     * log callbacks first (module-level `getLogging()`) to capture its messages. A repository with
+     * no registered config opens too: register one with the config manager, then
+     * `reinitialize(configId)`.
      *
      * @example Create an environment with default settings
      * ```typescript
@@ -126,7 +143,8 @@ declare module './index' {
     constructor(moduleName: string, settings: string, verboseLogging?: boolean | undefined | null);
 
     /**
-     * Destroys the environment and releases native resources.
+     * Destroys the environment, closes its session and releases native resources. Engines,
+     * config managers and diagnostics obtained earlier then throw {@link SzSessionClosedError}.
      *
      * @example Always destroy in a finally block
      * ```typescript
@@ -159,7 +177,7 @@ declare module './index' {
     isDestroyed(): boolean;
 
     /**
-     * Reinitializes the environment with a different configuration.
+     * Reinitializes the session with a different registered configuration.
      *
      * @example Reinitialize after updating configuration
      * ```typescript
@@ -174,7 +192,7 @@ declare module './index' {
     reinitialize(configId: number): void;
 
     /**
-     * Gets the currently active configuration ID.
+     * Gets the session's active configuration ID.
      *
      * @example Check the active config
      * ```typescript
@@ -238,24 +256,21 @@ declare module './index' {
      * Gets the logging interface (Senzing native libSzLogging): callbacks, levels, formats and
      * the default output.
      *
-     * Logging is process-global native state, so every `SzLogging` controls the same logger. This
-     * call performs no native initialization, so register callbacks **before** the first
-     * `getEngine()` / `getDiagnostic()` / `reinitialize()` to capture initialization messages
-     * (on Senzing 4.5.0 that is also required, see {@link SzLogging}). Unlike the other getters
-     * it also works **after** `destroy()`. The module-level `getLogging()` returns the same
-     * interface without needing an environment.
+     * Logging is process-global native state, so every `SzLogging` controls the same logger, at
+     * any time and from any thread. The environment's session opens in the constructor, so use
+     * the module-level `getLogging()` to register callbacks **before** `new SzEnvironment(...)`
+     * to capture its initialization messages. Unlike the other getters this also works **after**
+     * `destroy()`.
      *
-     * @example Register before the engine starts, unregister after destroy
+     * @example Register before the environment starts
      * ```typescript
-     * const env = new SzEnvironment("myApp", settings);
-     * const logging = env.getLogging();
-     * const registration = logging.registerCallback("INFO", (record) => {
-     *   console.log(`[${record.level}] ${record.module}: ${record.message}`);
+     * const registration = getLogging().registerCallback("INFO", (record) => {
+     *   console.log(`[${record.level}] ${record.session ?? "-"}: ${record.message}`);
      * });
-     * const engine = env.getEngine(); // initialization messages reach the callback
+     * const env = new SzEnvironment("myApp", settings); // initialization messages reach the callback
      * // ... use the engine ...
      * env.destroy();
-     * registration.unregister(); // after destroy: nothing else is logging
+     * registration.unregister();
      * ```
      *
      * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/logging/log-callback | log-callback snippet}
@@ -264,16 +279,11 @@ declare module './index' {
   }
 
   /**
-   * Senzing native logging (libSzLogging, Senzing 4.5.0).
+   * Senzing native logging (the Senzing v5 libSzLogging API).
    *
    * All state lives in native: each method is one native call, each registration its own native
-   * registration. Methods that need Senzing >= 4.5.1 / 4.6.0 throw `SzConfigurationError` until
-   * then.
-   *
-   * **Senzing 4.5.0 usage rule** (documented, not enforced): change registrations, the default
-   * callback, the default output or the default format only while no engine threads run: before
-   * the first engine initialization (`getEngine()`, `getDiagnostic()`, `reinitialize()`) or after
-   * `destroy()`. `setDefaultLogLevel` and `getEffectiveLogLevel` are safe at any time.
+   * registration. Every method may be called at any time, from any thread, including while
+   * engine threads log.
    *
    * **Delivery:** native calls a callback on the thread that logs (often an engine thread). The
    * SDK queues the record without blocking that thread and the JS callback runs later,
@@ -287,8 +297,7 @@ declare module './index' {
    * **Re-entrancy:** a JS callback runs on the event loop, not on native's logging stack, so
    * unlike in Rust it may unregister its own registration, call `registerCallback`, the
    * `setDefault*` methods or the engine. Records already queued when a registration is
-   * unregistered (even from inside its own callback) are still delivered. On Senzing 4.5.0 the
-   * usage rule above still applies to these calls while engine threads run.
+   * unregistered (even from inside its own callback) are still delivered.
    *
    * **Worker threads:** a registration delivers to the worker that made it. Unregister it before
    * the worker exits: once the worker's JS environment is gone the registration can no longer be
@@ -300,7 +309,9 @@ declare module './index' {
    */
   interface SzLogging {
     /**
-     * Registers a callback for log records from every thread.
+     * Registers a callback for log records from every thread. Each record names the session it
+     * was logged for (`record.session`, the environment's module name) or none for a
+     * process-level message.
      *
      * `options` is a level (`"INFO"`) or `{ minLevel, format?, maxQueued? }`; the format
      * defaults to `'BARE'` (the record already carries level and module) and the queue is
@@ -308,7 +319,7 @@ declare module './index' {
      * effective level to `minLevel` if needed.
      *
      * The registration is removed by `unregister()` or by disposal (`using registration = ...`).
-     * Garbage collection never unregisters (it could run while engine threads log): a
+     * Garbage collection never unregisters (a registration's lifetime is explicit): a
      * registration dropped without `unregister()` stays registered for the rest of the process,
      * and the SDK emits a process warning (code `SZ_LOG_REGISTRATION_COLLECTED`) when it is
      * collected. Call `leak()` to keep a registration on purpose without the warning.
@@ -331,21 +342,18 @@ declare module './index' {
     registerCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistration;
 
     /**
-     * Registers a callback for records logged on the calling OS thread only.
+     * Registers a callback for records logged on the calling OS thread only (the JS thread
+     * that registers it, for the synchronous SDK calls it makes).
      *
-     * **Requires Senzing >= 4.5.1 / 4.6.0.** Senzing 4.5.0 accepts a thread-local registration
-     * but never delivers to it (GDEV-4960), so on 4.5.0 this throws `SzConfigurationError`.
-     * Until then, register a process-wide callback and group records by `threadHash`.
-     *
-     * @throws {SzConfigurationError} on Senzing 4.5.0
+     * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape
      */
     registerThreadLocalCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistration;
 
     /**
      * Captures the records logged on the calling thread until `finish()`, synchronously (no
-     * event-loop delivery). **Requires Senzing >= 4.5.1 / 4.6.0**.
+     * event-loop delivery).
      *
-     * @throws {SzConfigurationError} on Senzing 4.5.0
+     * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape
      */
     captureThreadLogs(options: SzLogLevel | SzLogCallbackOptions): SzLogCapture;
 
@@ -353,8 +361,8 @@ declare module './index' {
      * Makes `callback` the default output, at `minLevel` and in `format` (default `'BARE'`).
      *
      * There is no handle: the callback stays until `setDefaultOutput` or another
-     * `setDefaultCallback` replaces it. On Senzing 4.5.0 a replaced callback is leaked (no
-     * release hook), so set it once. `setDefaultLogLevel` changes its level later.
+     * `setDefaultCallback` replaces it (native then releases the replaced callback).
+     * `setDefaultLogLevel` changes its level later.
      * `maxQueued` caps its queue as for `registerCallback`; with no handle, the dropped count is
      * not observable.
      *
@@ -367,14 +375,12 @@ declare module './index' {
     setDefaultCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): void;
 
     /**
-     * Sets the default output. The default level is kept; on Senzing 4.5.0 the default format
-     * resets to `'LEGACY'`, so call `setDefaultFormat` **after** this.
+     * Sets the default output. The default level and format are kept.
      *
-     * A `'FILE'` output is first opened for append (creating missing parent directories, as
-     * native does) and throws `SzBadInputError` naming the path if it cannot be opened; the
-     * previous output is kept. A file output is flushed when the output is replaced or at process
-     * exit; on Senzing 4.5.0 `destroy()` does not flush it, so call `setDefaultOutput(...)` after
-     * `destroy()` before reading the file.
+     * A `'FILE'` output creates missing parent directories and truncates the file, unless
+     * `append: true`. If native cannot open it, this throws `SzBadInputError` and the previous
+     * output is kept. A file output is flushed when the output is replaced, by `destroy()`, and
+     * at process exit.
      *
      * @example Write JSONL to a file
      * ```typescript
@@ -383,14 +389,11 @@ declare module './index' {
      * ```
      *
      * @throws {SzBadInputError} `'CALLBACK'` (get-only), a missing or empty path, or an unopenable file
-     * @throws {SzConfigurationError} `append: true` (needs Senzing >= 4.5.1 / 4.6.0)
      */
     setDefaultOutput(output: SzLogOutput): void;
 
     /**
-     * The current default output. **Requires Senzing >= 4.5.1 / 4.6.0.**
-     *
-     * @throws {SzConfigurationError} on Senzing 4.5.0
+     * The current default output (`'CALLBACK'` after `setDefaultCallback`).
      */
     getDefaultOutput(): SzLogOutput;
 
@@ -404,9 +407,7 @@ declare module './index' {
     setDefaultFormat(format: SzLogFormat): void;
 
     /**
-     * The default output's format. **Requires Senzing >= 4.5.1 / 4.6.0.**
-     *
-     * @throws {SzConfigurationError} on Senzing 4.5.0
+     * The default output's format.
      */
     getDefaultFormat(): SzLogFormat;
 
@@ -426,9 +427,7 @@ declare module './index' {
     setDefaultLogLevel(level: SzLogLevel): void;
 
     /**
-     * The default output's level. **Requires Senzing >= 4.5.1 / 4.6.0.**
-     *
-     * @throws {SzConfigurationError} on Senzing 4.5.0
+     * The default output's level.
      */
     getDefaultLogLevel(): SzLogLevel;
 
@@ -455,9 +454,7 @@ declare module './index' {
   interface SzLogRegistration {
     /**
      * Unregisters the callback; calling it again does nothing. Records already queued are still
-     * delivered. Allowed from inside the registration's own callback. On Senzing 4.5.0 call it
-     * only while no engine threads run (before the first engine initialization or after
-     * `destroy()`).
+     * delivered. Allowed at any time, also from inside the registration's own callback.
      */
     unregister(): void;
 
@@ -484,18 +481,15 @@ declare module './index' {
     getDropped(): number;
 
     /**
-     * Changes this callback's minimum level. **Requires Senzing >= 4.5.1 / 4.6.0.** Until then,
-     * `SzLogging.setDefaultLogLevel` changes the default output's level at any time.
+     * Changes this callback's minimum level.
      *
-     * @throws {SzConfigurationError} on Senzing 4.5.0
      * @throws {SzBadInputError} an unknown level, or the registration was unregistered or leaked
      */
     setLevel(minLevel: SzLogLevel): void;
 
     /**
-     * This callback's current minimum level. **Requires Senzing >= 4.5.1 / 4.6.0.**
+     * This callback's current minimum level.
      *
-     * @throws {SzConfigurationError} on Senzing 4.5.0
      * @throws {SzBadInputError} the registration was unregistered or leaked
      */
     getLevel(): SzLogLevel;
@@ -937,16 +931,20 @@ declare module './index' {
     /**
      * Purges all entity data from the repository while preserving configuration.
      *
+     * Senzing v5: pass the `repositoryId` that {@link SzDiagnostic.getRepositoryInfo} reports for
+     * this repository. Another ID throws (SENZ9825), so a purge never hits the wrong repository.
+     *
      * @example Purge all data before a fresh load
      * ```typescript
      * const diag = env.getDiagnostic();
-     * diag.purgeRepository();
+     * const { repositoryId } = JSON.parse(diag.getRepositoryInfo());
+     * diag.purgeRepository(repositoryId);
      * console.log("Repository purged");
      * ```
      *
      * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/purge-repository | purge-repository snippet}
      */
-    purgeRepository(): void;
+    purgeRepository(expectedRepositoryId: string): void;
 
     /**
      * Gets repository statistics and information as a JSON string.

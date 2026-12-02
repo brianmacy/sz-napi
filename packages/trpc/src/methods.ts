@@ -75,7 +75,7 @@ export const METHOD_REGISTRY: MethodDef[] = [
   { service: 'diagnostic', method: 'checkRepositoryPerformance', args: ['secondsToRun'], type: 'query' },
   { service: 'diagnostic', method: 'getFeature', args: ['featureId'], type: 'query' },
   { service: 'diagnostic', method: 'getRepositoryInfo', args: [], type: 'query' },
-  { service: 'diagnostic', method: 'purgeRepository', args: [], type: 'mutation' },
+  { service: 'diagnostic', method: 'purgeRepository', args: ['expectedRepositoryId'], type: 'mutation' },
 
   // ── Environment ────────────────────────────────────────────────────
   { service: 'environment', method: 'getActiveConfigId', args: [], type: 'query' },

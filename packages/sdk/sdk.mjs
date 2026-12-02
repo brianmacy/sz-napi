@@ -32,6 +32,10 @@ export const {
   SzUnhandledError,
   SzReplaceConflictError,
   SzEnvironmentDestroyedError,
+  SzSessionClosedError,
+  SzSessionCapReachedError,
+  SzSessionFaultedError,
+  SzCloseInCallError,
   mapToSzError,
 } = sdk;
 

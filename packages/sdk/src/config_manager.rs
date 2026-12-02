@@ -1,20 +1,26 @@
 //! NAPI wrapper for SzConfigManager trait
 
+use std::sync::Arc;
+
 use napi_derive::napi;
-use sz_rust_sdk::traits::SzConfigManager;
+use sz_rust_sdk::core::environment::SzEnvironmentCore;
+use sz_rust_sdk::traits::{SzConfigManager, SzEnvironment};
 
 use crate::error::sz_error_to_napi;
 
 #[napi(js_name = "SzConfigManager")]
 pub struct SzConfigManagerWrapper {
+    /// Senzing v5 creates configs at the process level (the environment); the JS config manager
+    /// keeps `createConfig` and `createConfigFromDefinition` for the v4 API shape.
+    env: Arc<SzEnvironmentCore>,
     inner: Box<dyn SzConfigManager>,
 }
 
 impl SzConfigManagerWrapper {
-    /// Creates a new SzConfigManagerWrapper from a boxed SzConfigManager trait object.
+    /// Creates a new SzConfigManagerWrapper from the environment and the session's config manager.
     /// Called internally by SzEnvironmentWrapper::get_config_manager().
-    pub fn from_inner(inner: Box<dyn SzConfigManager>) -> Self {
-        Self { inner }
+    pub fn from_inner(env: Arc<SzEnvironmentCore>, inner: Box<dyn SzConfigManager>) -> Self {
+        Self { env, inner }
     }
 }
 
@@ -23,7 +29,7 @@ impl SzConfigManagerWrapper {
     /// Creates a new configuration from the default template and exports it as JSON.
     #[napi]
     pub fn create_config(&self) -> napi::Result<String> {
-        self.inner
+        self.env
             .create_config()
             .map_err(sz_error_to_napi)?
             .export()
@@ -43,7 +49,7 @@ impl SzConfigManagerWrapper {
     /// Creates a configuration from a JSON definition string and exports it as JSON.
     #[napi]
     pub fn create_config_from_definition(&self, config_definition: String) -> napi::Result<String> {
-        self.inner
+        self.env
             .create_config_from_definition(&config_definition)
             .map_err(sz_error_to_napi)?
             .export()

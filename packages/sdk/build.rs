@@ -24,8 +24,14 @@ fn main() {
 }
 
 fn detect_senzing_lib_path() -> String {
+    println!("cargo:rerun-if-env-changed=SENZING_LIB_PATH");
+    println!("cargo:rerun-if-env-changed=SENZING_DIR");
     if let Ok(path) = env::var("SENZING_LIB_PATH") {
         return path;
+    }
+    // SENZING_DIR (the `er` directory, or a G2 build's dist), as for the sz-rust-sdk build.
+    if let Ok(dir) = env::var("SENZING_DIR") {
+        return format!("{dir}/lib");
     }
 
     #[cfg(target_os = "macos")]

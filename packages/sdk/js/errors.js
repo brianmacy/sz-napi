@@ -134,6 +134,32 @@ class SzEnvironmentDestroyedError extends SzError {
   }
 }
 
+// Senzing v5 sessions. An engine, config manager or diagnostic of a closed session (the
+// environment was destroyed) throws SzSessionClosedError.
+class SzSessionClosedError extends SzError {
+  constructor(message, options = {}) {
+    super(message, { ...options, category: 'SessionClosed', severity: 'Error' });
+  }
+}
+
+class SzSessionCapReachedError extends SzError {
+  constructor(message, options = {}) {
+    super(message, { ...options, category: 'SessionCapReached', severity: 'Error' });
+  }
+}
+
+class SzSessionFaultedError extends SzError {
+  constructor(message, options = {}) {
+    super(message, { ...options, category: 'SessionFaulted', severity: 'Critical' });
+  }
+}
+
+class SzCloseInCallError extends SzError {
+  constructor(message, options = {}) {
+    super(message, { ...options, category: 'CloseInCall', severity: 'Error' });
+  }
+}
+
 const CODE_TO_CLASS = {
   SZ_BAD_INPUT: SzBadInputError,
   SZ_NOT_FOUND: SzNotFoundError,
@@ -150,6 +176,10 @@ const CODE_TO_CLASS = {
   SZ_UNRECOVERABLE: SzUnrecoverableError,
   SZ_REPLACE_CONFLICT: SzReplaceConflictError,
   SZ_ENVIRONMENT_DESTROYED: SzEnvironmentDestroyedError,
+  SZ_SESSION_CLOSED: SzSessionClosedError,
+  SZ_SESSION_CAP_REACHED: SzSessionCapReachedError,
+  SZ_SESSION_FAULTED: SzSessionFaultedError,
+  SZ_CLOSE_IN_CALL: SzCloseInCallError,
 };
 
 function mapToSzError(nativeError) {
@@ -190,5 +220,9 @@ module.exports = {
   SzUnhandledError,
   SzReplaceConflictError,
   SzEnvironmentDestroyedError,
+  SzSessionClosedError,
+  SzSessionCapReachedError,
+  SzSessionFaultedError,
+  SzCloseInCallError,
   mapToSzError,
 };

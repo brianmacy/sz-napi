@@ -68,7 +68,7 @@ export declare class SzDiagnosticNative implements SzDiagnostic {
   checkRepositoryPerformance(secondsToRun: number): Promise<JsonString>;
   getFeature(featureId: number): Promise<JsonString>;
   getRepositoryInfo(): Promise<JsonString>;
-  purgeRepository(): Promise<void>;
+  purgeRepository(expectedRepositoryId: string): Promise<void>;
 }
 
 /** Wraps a native SzProduct with async JSON-string interface. */

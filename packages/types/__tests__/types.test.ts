@@ -45,7 +45,7 @@ describe('interface completeness', () => {
       checkRepositoryPerformance: async () => '{}',
       getFeature: async () => '{}',
       getRepositoryInfo: async () => '{}',
-      purgeRepository: async () => {},
+      purgeRepository: async (_expectedRepositoryId: string) => {},
     };
     expect(Object.keys(mock)).toHaveLength(4);
   });

@@ -361,18 +361,20 @@ impl SzEngineWrapper {
             .map_err(sz_error_to_napi)
     }
 
-    /// Starts a JSON entity export. Returns a raw native export handle.
+    /// Starts a JSON entity export. Returns a raw native export handle (a `bigint`: v5 handles
+    /// are 64-bit).
     ///
     /// Exposed as `exportJsonEntityReportHandle` in JS: the ergonomic
     /// `sdk.js` layer defines the public `exportJsonEntityReport()` on top of
     /// this, wrapping the handle in an `SzExportIterator`. Renamed so the
     /// wrapper's `SzExportIterator` return type does not collide with this
-    /// handle method's `number` return type in the generated `index.d.ts`.
+    /// handle method's `bigint` return type in the generated `index.d.ts`.
     #[napi(js_name = "exportJsonEntityReportHandle")]
-    pub fn export_json_entity_report(&self, flags: Option<BigInt>) -> napi::Result<i64> {
+    pub fn export_json_entity_report(&self, flags: Option<BigInt>) -> napi::Result<BigInt> {
         let sz_flags = bigint_to_sz_flags(flags);
         self.inner
             .export_json_entity_report(sz_flags)
+            .map(BigInt::from)
             .map_err(sz_error_to_napi)
     }
 
@@ -385,26 +387,39 @@ impl SzEngineWrapper {
         &self,
         csv_column_list: String,
         flags: Option<BigInt>,
-    ) -> napi::Result<i64> {
+    ) -> napi::Result<BigInt> {
         let sz_flags = bigint_to_sz_flags(flags);
         self.inner
             .export_csv_entity_report(&csv_column_list, sz_flags)
+            .map(BigInt::from)
             .map_err(sz_error_to_napi)
     }
 
     /// Fetches the next batch of export data. Returns empty string when complete.
     #[napi]
-    pub fn fetch_next(&self, export_handle: i64) -> napi::Result<String> {
+    pub fn fetch_next(&self, export_handle: BigInt) -> napi::Result<String> {
         self.inner
-            .fetch_next(export_handle)
+            .fetch_next(export_handle_to_u64(&export_handle)?)
             .map_err(sz_error_to_napi)
     }
 
     /// Closes an export operation and releases resources.
     #[napi]
-    pub fn close_export_report(&self, export_handle: i64) -> napi::Result<()> {
+    pub fn close_export_report(&self, export_handle: BigInt) -> napi::Result<()> {
         self.inner
-            .close_export_report(export_handle)
+            .close_export_report(export_handle_to_u64(&export_handle)?)
             .map_err(sz_error_to_napi)
     }
+}
+
+/// Converts a JS export handle to the native `u64`; a negative or wider value is bad input.
+fn export_handle_to_u64(handle: &BigInt) -> napi::Result<u64> {
+    let (negative, value, lossless) = handle.get_u64();
+    if negative || !lossless {
+        return Err(napi::Error::new(
+            napi::Status::InvalidArg,
+            "[SZ_BAD_INPUT] Export handle must be an unsigned 64-bit bigint",
+        ));
+    }
+    Ok(value)
 }

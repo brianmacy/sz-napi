@@ -49,9 +49,13 @@ export declare class SzDiagnostic {
   /**
    * Purges all entity data from the repository while preserving configuration.
    *
+   * `expected_repository_id` must be the `repositoryId` that `getRepositoryInfo()` reports for
+   * this repository; another ID is refused (SENZ9825), so a purge cannot hit the wrong
+   * repository.
+   *
    * Warning: This permanently deletes all entity resolution data.
    */
-  purgeRepository(): void
+  purgeRepository(expectedRepositoryId: string): void
 }
 export type SzDiagnosticWrapper = SzDiagnostic
 
@@ -109,47 +113,51 @@ export declare class SzEngine {
   /** Processes a redo record for deferred resolution. */
   processRedoRecord(redoRecord: string, flags?: bigint | undefined | null): string
   /**
-   * Starts a JSON entity export. Returns a raw native export handle.
+   * Starts a JSON entity export. Returns a raw native export handle (a `bigint`: v5 handles
+   * are 64-bit).
    *
    * Exposed as `exportJsonEntityReportHandle` in JS: the ergonomic
    * `sdk.js` layer defines the public `exportJsonEntityReport()` on top of
    * this, wrapping the handle in an `SzExportIterator`. Renamed so the
    * wrapper's `SzExportIterator` return type does not collide with this
-   * handle method's `number` return type in the generated `index.d.ts`.
+   * handle method's `bigint` return type in the generated `index.d.ts`.
    */
-  exportJsonEntityReportHandle(flags?: bigint | undefined | null): number
+  exportJsonEntityReportHandle(flags?: bigint | undefined | null): bigint
   /**
    * Starts a CSV entity export. Returns a raw native export handle.
    *
    * Exposed as `exportCsvEntityReportHandle` in JS; see
    * `export_json_entity_report` for why it is renamed.
    */
-  exportCsvEntityReportHandle(csvColumnList: string, flags?: bigint | undefined | null): number
+  exportCsvEntityReportHandle(csvColumnList: string, flags?: bigint | undefined | null): bigint
   /** Fetches the next batch of export data. Returns empty string when complete. */
-  fetchNext(exportHandle: number): string
+  fetchNext(exportHandle: bigint): string
   /** Closes an export operation and releases resources. */
-  closeExportReport(exportHandle: number): void
+  closeExportReport(exportHandle: bigint): void
 }
 export type SzEngineWrapper = SzEngine
 
 export declare class SzEnvironment {
   /**
-   * Creates a new SzEnvironment instance.
+   * Creates the process's environment and opens its session.
    *
-   * Uses the singleton pattern via `SzEnvironmentCore::get_instance()`.
+   * `settings` is the combined settings document: the runtime groups (`PIPELINE`, ...)
+   * initialize the environment and the session groups (`SQL`, `HYBRID` and its clusters, `ER`,
+   * ...) open the session, named `module_name`. A second call in the same process returns the
+   * same environment and session when the settings match, and fails otherwise.
    */
   constructor(moduleName: string, settings: string, verboseLogging?: boolean | undefined | null)
   /** Checks if the environment has been destroyed. */
   isDestroyed(): boolean
   /**
-   * Destroys the environment and releases native resources.
+   * Destroys the environment, closing its session, and releases native resources.
    *
-   * After calling destroy, this wrapper is no longer usable.
+   * Every engine, config manager and diagnostic from it then fails with `SzSessionClosedError`.
    */
   destroy(): void
-  /** Reinitializes the environment with a different configuration. */
+  /** Reinitializes the session with a different configuration. */
   reinitialize(configId: number): void
-  /** Gets the currently active configuration ID. */
+  /** Gets the session's active configuration ID. */
   getActiveConfigId(): number
   /** Gets the engine interface for entity resolution operations. */
   getEngine(): SzEngine
@@ -162,18 +170,15 @@ export declare class SzEnvironment {
   /**
    * Gets the logging interface: native callbacks, levels, formats and the default output.
    *
-   * Logging is process-global native state. This call performs no native initialization, so
-   * register callbacks before the first `getEngine()` to capture initialization messages. Unlike
-   * the other getters it also works after `destroy()`.
+   * Logging is process-global native state, available at any time from any thread. Register
+   * callbacks before `new SzEnvironment(...)` (with the module-level `getLogging()`) to capture
+   * initialization messages. Unlike the other getters it also works after `destroy()`.
    */
   getLogging(): SzLoggingWrapper
 }
 export type SzEnvironmentWrapper = SzEnvironment
 
-/**
- * Collects the records logged on the thread that created it until `finish()` (Senzing >= 4.5.1 /
- * 4.6.0).
- */
+/** Collects the records logged on the thread that created it until `finish()`. */
 export declare class SzLogCapture {
   /** Unregisters, then returns everything captured (an empty array when called again). */
   finish(): Array<SzLogRecord>
@@ -192,56 +197,37 @@ export declare class SzLogging {
    * registered for the rest of the process.
    */
   registerCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistrationWrapper
-  /**
-   * Registers a callback for records logged on the calling OS thread only.
-   *
-   * Requires Senzing >= 4.5.1 / 4.6.0: on 4.5.0 this throws `SzConfigurationError` (4.5.0
-   * accepts a thread-local registration but never delivers to it, GDEV-4960).
-   */
+  /** Registers a callback for records logged on the calling OS thread only. */
   registerThreadLocalCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistrationWrapper
-  /**
-   * Captures the records logged on the calling thread until `finish()`.
-   *
-   * Requires Senzing >= 4.5.1 / 4.6.0 (thread-local delivery, GDEV-4960): on 4.5.0 this throws
-   * `SzConfigurationError`.
-   */
+  /** Captures the records logged on the calling thread until `finish()`. */
   captureThreadLogs(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions): SzLogCaptureWrapper
   /**
    * Makes `callback` the default output, at `options.minLevel` and in `options.format`.
    *
    * There is no handle: the callback stays until `setDefaultOutput` or another
-   * `setDefaultCallback` replaces it. On Senzing 4.5.0 a replaced callback is leaked (there is
-   * no release hook), so set it once. It does not keep the process alive. `options.maxQueued`
+   * `setDefaultCallback` replaces it (native then releases the replaced one). It does not keep
+   * the process alive. `options.maxQueued`
    * caps its queue; the dropped count is not observable (there is no handle).
    */
   setDefaultCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): void
   /**
-   * Sets the default output. On Senzing 4.5.0 the default format resets to `'LEGACY'`, so call
-   * `setDefaultFormat` after this. A `'FILE'` output is opened for append first (creating
-   * missing parent directories) and throws `SzBadInputError` if it cannot be opened.
+   * Sets the default output; the default format is kept. A `'FILE'` output creates missing
+   * parent directories and throws `SzBadInputError` if native cannot open it (the previous
+   * output is kept).
    */
   setDefaultOutput(output: SzLogOutput): void
-  /**
-   * The current default output. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-   * `SzConfigurationError` on 4.5.0).
-   */
+  /** The current default output. */
   getDefaultOutput(): SzLogOutput
   /** Sets the default output's format. Registered callbacks keep their own format. */
   setDefaultFormat(format: 'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'): void
-  /**
-   * The default output's format. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-   * `SzConfigurationError` on 4.5.0).
-   */
+  /** The default output's format. */
   getDefaultFormat(): 'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'
   /**
    * Sets the default output's level. Registered callbacks keep their own levels. Safe at any
    * time.
    */
   setDefaultLogLevel(level: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'): void
-  /**
-   * The default output's level. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-   * `SzConfigurationError` on 4.5.0).
-   */
+  /** The default output's level. */
   getDefaultLogLevel(): 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'
   /**
    * The effective level: the minimum over the default output and every registered callback.
@@ -254,23 +240,15 @@ export type SzLoggingWrapper = SzLogging
 /** A live native callback registration. `unregister()` removes it. */
 export declare class SzLogRegistration {
   /**
-   * Unregisters the callback. Calling it again does nothing.
-   *
-   * On Senzing 4.5.0, call it only while no engine threads run (before the first engine
-   * initialization or after `destroy()`). Records already queued are still delivered.
+   * Unregisters the callback, at any time and from any thread (also from inside a callback).
+   * Calling it again does nothing. Records already queued are still delivered.
    */
   unregister(): void
   /** Keeps the callback registered for the rest of the process, with no way to remove it. */
   leak(): void
-  /**
-   * Changes this callback's minimum level. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-   * `SzConfigurationError` on 4.5.0).
-   */
+  /** Changes this callback's minimum level. */
   setLevel(minLevel: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'): void
-  /**
-   * This callback's current minimum level. Requires Senzing >= 4.5.1 / 4.6.0 (throws
-   * `SzConfigurationError` on 4.5.0).
-   */
+  /** This callback's current minimum level. */
   getLevel(): 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'
   /**
    * How many records were dropped because `maxQueued` records were already waiting for the
@@ -376,7 +354,7 @@ export interface SzLogCallbackOptions {
  * Destination of native's default output.
  *
  * `type` is `'STDERR'` (the native default), `'STDOUT'`, `'FILE'` (with `path`; `append: true`
- * needs Senzing >= 4.5.1 / 4.6.0), `'NULL'` (discard; only registered callbacks receive
+ * keeps the existing content), `'NULL'` (discard; only registered callbacks receive
  * messages) or `'CALLBACK'` (reported by `getDefaultOutput` only; install one with
  * `setDefaultCallback`).
  */
@@ -385,7 +363,7 @@ export interface SzLogOutput {
   type: 'STDERR' | 'STDOUT' | 'FILE' | 'NULL' | 'CALLBACK'
   /** The file path, for `'FILE'`. */
   path?: string
-  /** For `'FILE'`: keep the existing content instead of truncating (Senzing >= 4.5.1 / 4.6.0). */
+  /** For `'FILE'`: keep the existing content instead of truncating. */
   append?: boolean
 }
 
@@ -399,20 +377,19 @@ export interface SzLogRecord {
    */
   module: string
   /**
-   * The thread hash after the last `:` of native's module, if present. The per-thread handle on
-   * Senzing 4.5.0: records from one thread share it.
+   * The thread hash after the last `:` of native's module, if present: records from one thread
+   * share it.
    */
   threadHash?: string
   /** The message exactly as native formatted it for this registration. */
   message: string
-  /**
-   * When native logged the message: UTC nanoseconds since the Unix epoch. `undefined` until
-   * Senzing >= 4.5.1 / 4.6.0 (the 4.5.0 callback does not receive the time).
-   */
+  /** When native logged the message: UTC nanoseconds since the Unix epoch. */
   timestampNs?: bigint
-  /**
-   * OS id of the thread that logged the message. `undefined` until Senzing >= 4.5.1 / 4.6.0; use
-   * `threadHash` on 4.5.0.
-   */
+  /** OS id of the thread that logged the message. */
   threadId?: bigint
+  /**
+   * The name of the session the message was logged for (the `SzEnvironment` module name);
+   * `undefined` for a process-level message.
+   */
+  session?: string
 }

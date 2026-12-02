@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 napi = { version = "3", features = ["napi9"] }
 napi-derive = "3"
-sz-rust-sdk = { git = "https://github.com/brianmacy/sz-rust-sdk", rev = "11bf28faedecd91a2211eaca223f95b2c6592930" }
+sz-rust-sdk = { git = "https://github.com/brianmacy/sz-rust-sdk", rev = "2cb9dc816d2f30a0f0a126077bc5d44ef95ea2ab" }
 serde_json = "1.0"
 
 [build-dependencies]
