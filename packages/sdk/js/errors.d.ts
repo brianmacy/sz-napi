@@ -216,8 +216,9 @@ export class SzSessionClosedError extends SzError {}
 export class SzSessionCapReachedError extends SzError {}
 
 /**
- * The session is faulted (SENZ9824), or its close timed out with a call still
- * in flight (SENZ9833): it refuses every call until it is closed.
+ * The session is faulted (SENZ9824): it refuses every call until it is
+ * closed. (A close that timed out with a call still in flight, SENZ9833, is an
+ * {@link SzRetryableError}: close again.)
  */
 export class SzSessionFaultedError extends SzError {}
 
