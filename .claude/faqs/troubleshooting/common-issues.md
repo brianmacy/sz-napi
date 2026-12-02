@@ -18,14 +18,23 @@ SQLite database not initialized with Senzing schema. Run:
 sqlite3 /tmp/your-db.db < /opt/homebrew/opt/senzing/er/resources/schema/szcore-schema-sqlite-create.sql
 ```
 
-### "No engine configuration registered in datastore"
+### SENZ9836 "Session [...] has no active config" (v4: "No engine configuration registered in datastore")
 
-You must register and activate a config BEFORE calling `getEngine()` or `getDiagnostic()`. Order matters:
+On Senzing v5 the session opens in `new SzEnvironment(...)` even when the repository has no
+registered config; engine calls then throw `SzConfigurationError` SENZ9836. Register a config and
+activate it on the session:
 
 1. `env.getConfigManager()` and `env.getProduct()` work immediately
-2. `configMgr.createConfig()` + `registerConfig()` + `setDefaultConfigId()`
-3. `env.reinitialize(configId)`
-4. NOW `env.getEngine()` and `env.getDiagnostic()` work
+2. `configMgr.createConfig()` + `registerConfig()` + `setDefaultConfigId()` (or `setDefaultConfig()`)
+3. `env.reinitialize(configId)` — required; v5 does not pick up a new default by itself
+4. NOW engine and diagnostic calls work
+
+### SENZ9810 / settings group errors
+
+The settings are split by group (`packages/sdk/src/settings.rs`, mirroring G2
+`dev/data/settings_tiers.yaml`): session groups `SQL`, `HYBRID` (+ the cluster groups it names),
+`DATA_ENCRYPTION`, `ER`, `LDR`, `STORE`; everything else is runtime. If the engine adds a session
+group, update `SESSION_GROUPS` there.
 
 ### macOS SIP and DYLD_LIBRARY_PATH
 

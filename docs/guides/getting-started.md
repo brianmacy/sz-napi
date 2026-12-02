@@ -14,7 +14,7 @@ repository, loading records, and resolving your first entity using the
 
 The SDK is a thin NAPI-RS bridge. The entity resolution engine, support data,
 and configuration templates are distributed as a separate platform package.
-Senzing **4.5.0 or later** is required.
+This branch requires the Senzing **v5** runtime (session API).
 
 **macOS (arm64):**
 
@@ -100,8 +100,9 @@ Adjust paths for your platform:
 
 ## 4. Create an SzEnvironment
 
-`SzEnvironment` is the entry point. It initialises the engine and exposes
-accessor methods for each subsystem.
+`SzEnvironment` is the entry point. It initialises the Senzing environment,
+opens one session on the repository and exposes accessor methods for each
+subsystem.
 
 ```typescript
 import { SzEnvironment, SzFlags } from "@senzing/sdk";
@@ -113,6 +114,17 @@ const env = new SzEnvironment(
 );
 ```
 
+Senzing v5 splits settings in two: the runtime groups (`PIPELINE`, ...)
+initialise the process's environment, and the session groups (`SQL`, `HYBRID`
+and the cluster groups it names, `DATA_ENCRYPTION`, `ER`, `LDR`, `STORE`) open a
+session on one repository. `SzEnvironment` takes the combined document from
+step 3 and does the split for you; its engine, config manager and diagnostic
+all run on that one session, named after the module name.
+
+The environment and its session are process-wide: a second
+`new SzEnvironment(...)` in the same process (a worker thread, say) with the
+same settings shares them.
+
 Always wrap usage in a `try/finally` block so `env.destroy()` is called even
 if an error is thrown.
 
@@ -121,7 +133,8 @@ if an error is thrown.
 Data sources must exist in the active configuration before records can be
 loaded. If you are starting from an empty database, create a config from the
 built-in template, add your data sources with `@senzing/configtool`, register
-it, and reinitialize.
+it, and reinitialize. (A repository with no registered config still opens, but
+its engine throws `SzConfigurationError`, SENZ9836, until you reinitialize.)
 
 ```typescript
 import { addDataSource } from "@senzing/configtool";
@@ -224,29 +237,22 @@ console.log(JSON.parse(byId).RESOLVED_ENTITY.ENTITY_NAME);
 
 ## 8. Export All Entities
 
-Iterate over every resolved entity using the handle-based export API.
-`fetchNext` returns one JSON object per call and returns an empty string when
-the export is exhausted.
+Iterate over every resolved entity. `exportJsonEntityReport` returns an
+`SzExportIterator`: each step is one JSON entity, and leaving the loop (even
+with `break`) closes the export.
 
 ```typescript
-const exportHandle = engine.exportJsonEntityReport(
-  SzFlags.EXPORT_DEFAULT_FLAGS,
-);
-
-try {
-  let chunk: string;
-  while ((chunk = engine.fetchNext(exportHandle)) !== "") {
-    const entity = JSON.parse(chunk);
-    console.log(entity.RESOLVED_ENTITY.ENTITY_ID);
-  }
-} finally {
-  // Always close the handle to free native resources
-  engine.closeExportReport(exportHandle);
+for (const chunk of engine.exportJsonEntityReport(SzFlags.EXPORT_DEFAULT_FLAGS)) {
+  const entity = JSON.parse(chunk);
+  console.log(entity.RESOLVED_ENTITY.ENTITY_ID);
 }
 ```
 
-For a CSV export use `exportCsvEntityReport(columnList, flags)` with the same
-`fetchNext` / `closeExportReport` pattern.
+For a CSV export use `exportCsvEntityReport(columnList, flags)` the same way.
+The raw handle API is also available: `exportJsonEntityReportHandle(flags)`
+returns a `bigint` handle (Senzing v5 handles are 64-bit) for `fetchNext` /
+`closeExportReport`; `fetchNext` returns an empty string when the export is
+exhausted.
 
 ## 9. Cleanup
 
@@ -254,9 +260,10 @@ For a CSV export use `exportCsvEntityReport(columnList, flags)` with the same
 env.destroy();
 ```
 
-After `destroy()` the `SzEnvironment` instance is no longer usable. Attempting
-to call any method on it or on objects obtained from it (engine, configManager,
-etc.) will throw `SzEnvironmentDestroyedError`.
+After `destroy()` the `SzEnvironment` instance is no longer usable: its methods
+throw `SzEnvironmentDestroyedError`. `destroy()` closes the session, so objects
+obtained from it (engine, configManager, diagnostic) throw
+`SzSessionClosedError`.
 
 ## Putting It All Together
 
@@ -327,15 +334,9 @@ try {
   console.log("Search hits:", found.RESOLVED_ENTITIES?.length);
 
   // Export
-  const handle = engine.exportJsonEntityReport(SzFlags.EXPORT_DEFAULT_FLAGS);
-  try {
-    let chunk: string;
-    let count = 0;
-    while ((chunk = engine.fetchNext(handle)) !== "") count++;
-    console.log("Total entities:", count);
-  } finally {
-    engine.closeExportReport(handle);
-  }
+  let count = 0;
+  for (const _chunk of engine.exportJsonEntityReport(SzFlags.EXPORT_DEFAULT_FLAGS)) count++;
+  console.log("Total entities:", count);
 } catch (e) {
   if (e instanceof SzError) console.error("Senzing error:", e.message);
   else throw e;
