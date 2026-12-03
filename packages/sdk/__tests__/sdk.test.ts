@@ -458,7 +458,7 @@ describe('Senzing SDK Integration Tests', () => {
     });
 
     test('purgeRepository refuses another repository ID', () => {
-      expect(() => diagnostic.purgeRepository('not-this-repository')).toThrow(SzError);
+      expect(() => diagnostic.purgeRepository('not-this-repository')).toThrow(SzConfigurationError);
       expect(engine.getRecord('CUSTOMERS', '1001')).toContain('1001');
     });
 

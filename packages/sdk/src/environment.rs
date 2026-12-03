@@ -7,8 +7,9 @@
 //! with the session groups. Every engine, config manager and diagnostic runs on that session.
 //!
 //! The session is process-wide, like the environment: a second `new SzEnvironment(...)` in the
-//! same process (another worker thread, say) with the same session settings shares it, because
-//! the native runtime refuses to open one repository twice (SENZ9826).
+//! same process (another worker thread, say) with the same session settings shares it, so the
+//! process holds one session (one set of datastore connections and one loaded config) per
+//! repository, not one per `SzEnvironment` object.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
