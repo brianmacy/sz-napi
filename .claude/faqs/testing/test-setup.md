@@ -35,16 +35,28 @@ afterAll(() => {
 });
 ```
 
-### Initialization order
+### Initialization order (Senzing v5)
 
 1. `initTestDatabase()` — SQLite schema (skipped when `SENZING_SETTINGS` is set)
-2. `new SzEnvironment(...)` — creates singleton
-3. `env.getConfigManager()` — works immediately
-4. `env.getProduct()` — works immediately
-5. `configMgr.createConfig()` + `addDataSource()` + `registerConfig()` + `setDefaultConfigId()` — register config
-6. `env.reinitialize(configId)` — activate config
-7. `env.getEngine()` — NOW works
-8. `env.getDiagnostic()` — NOW works
+2. `new SzEnvironment(...)` — splits the settings, initializes the environment (runtime groups) and
+   opens the process-wide session (session groups: `SQL`, ...). A repository with no config opens.
+3. `env.getConfigManager()` / `env.getProduct()` — work immediately
+4. `configMgr.createConfig()` + `addDataSource()` + `registerConfig()` + `setDefaultConfigId()` — register config
+5. `env.reinitialize(configId)` — activate it on the session (before this, engine calls throw
+   `SzConfigurationError` SENZ9836: "Session [...] has no active config")
+6. `env.getEngine()` / `env.getDiagnostic()` — engine calls now work
+
+A second `new SzEnvironment` in the same process with the same settings shares the session;
+different session settings throw `SzConfigurationError` (one session per process for now).
+After `destroy()`, engines/config managers/diagnostics throw `SzSessionClosedError`.
+
+### Running against a G2 build (v5 dist)
+
+`SENZING_DIR=~/dev/G2/dev/build/dist` for `napi build` (rpath), vitest, snippets and examples. The
+support data is `<dist>/data` (an install keeps it at `<er>/../data`; the helpers check both).
+Run vitest **per package** (`cd packages/<pkg> && npx vitest run`, as CI does): the root
+`npm test` workspace run does not apply the per-package `testTimeout` (30 s) and the logging
+child-process tests then hit vitest's 5 s default.
 
 ### CI environment
 

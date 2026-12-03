@@ -68,7 +68,7 @@ try {
 - **[Configuration Lifecycle](documents/Configuration_Lifecycle.html)** -- Create, edit, register, and activate configs
 - **[Error Handling](documents/Error_Handling.html)** -- Error hierarchy, instanceof patterns, retry logic
 - **[Deployment](documents/Deployment.html)** -- Docker, PostgreSQL, monitoring, worker threads
-- **[Logging](documents/Logging.html)** -- Native log callbacks, default output, levels and formats (Senzing 4.5.0+)
+- **[Logging](documents/Logging.html)** -- Native log callbacks, default output, levels and formats
 - **[Code Snippets](documents/Code_Snippets.html)** -- 28 runnable examples covering every SDK operation
 
 ## API Reference

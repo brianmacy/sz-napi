@@ -24,8 +24,9 @@ export const diagnosticRouter = t.router({
     }),
 
   purgeRepository: t.procedure
-    .mutation(({ ctx }) => {
+    .input(s.purgeRepository)
+    .mutation(({ input, ctx }) => {
       const { diagnostic } = ctx;
-      szCall(() => diagnostic.purgeRepository());
+      szCall(() => diagnostic.purgeRepository(input.expectedRepositoryId));
     }),
 });

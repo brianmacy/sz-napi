@@ -12,6 +12,9 @@ const {
   SzError,
   SzBadInputError,
   SzNotFoundError,
+  SzConfigurationError,
+  SzSessionClosedError,
+  SzEnvironmentDestroyedError,
 } = sdk;
 
 function getTestConfig() {
@@ -26,9 +29,11 @@ function getTestConfig() {
     };
   }
 
-  // SENZING_DIR (the `er` directory, as for the sz-rust-sdk build) overrides the default.
+  // SENZING_DIR (the `er` directory, or a G2 build's dist, as for the sz-rust-sdk build)
+  // overrides the default. An install keeps data beside `er`; a G2 dist keeps it inside.
   const senzingBase = process.env.SENZING_DIR || '/opt/homebrew/opt/senzing/er';
-  const supportPath = path.join(senzingBase, '..', 'data');
+  const distData = path.join(senzingBase, 'data');
+  const supportPath = fs.existsSync(distData) ? distData : path.join(senzingBase, '..', 'data');
   const dbPath = '/tmp/sz-napi-test.db';
   return {
     settings: JSON.stringify({
@@ -94,6 +99,32 @@ describe('Senzing SDK Integration Tests', () => {
     // Now get engine and diagnostic (requires active config)
     engine = env.getEngine();
     diagnostic = env.getDiagnostic();
+  });
+
+  // ─── SzEnvironment (v5 session) ─────────────────────────────
+
+  describe('test_environment_session', () => {
+    test('getActiveConfigId returns the reinitialized config', () => {
+      expect(env.getActiveConfigId()).toBe(configMgr.getDefaultConfigId());
+    });
+
+    test('a second SzEnvironment with the same settings shares the session', () => {
+      const second = new SzEnvironment('sz-napi-test', settings);
+      expect(second.isDestroyed()).toBe(false);
+      expect(second.getActiveConfigId()).toBe(env.getActiveConfigId());
+    });
+
+    test('a second SzEnvironment with other session settings is SzConfigurationError', () => {
+      const other = JSON.parse(settings);
+      other.SQL.CONNECTION = `${other.SQL.CONNECTION}-other`;
+      expect(() => new SzEnvironment('sz-napi-test-other', JSON.stringify(other))).toThrow(
+        SzConfigurationError,
+      );
+    });
+
+    test('settings that are not a JSON object are SzBadInputError', () => {
+      expect(() => new SzEnvironment('sz-napi-test', 'not json')).toThrow(SzBadInputError);
+    });
   });
 
   afterAll(() => {
@@ -304,6 +335,18 @@ describe('Senzing SDK Integration Tests', () => {
   // ─── Export ──────────────────────────────────────────────────
 
   describe('test_export', () => {
+    test('raw export handles are bigints', () => {
+      const handle = engine.exportJsonEntityReportHandle(SzFlags.EXPORT_DEFAULT_FLAGS);
+      try {
+        expect(typeof handle).toBe('bigint');
+        expect(handle).toBeGreaterThan(0n);
+        expect(JSON.parse(engine.fetchNext(handle))).toHaveProperty('RESOLVED_ENTITY');
+      } finally {
+        engine.closeExportReport(handle);
+      }
+      expect(() => engine.fetchNext(-1n)).toThrow(SzBadInputError);
+    });
+
     test('exportJsonEntityReport returns iterable SzExportIterator', () => {
       const iter = engine.exportJsonEntityReport(SzFlags.EXPORT_DEFAULT_FLAGS);
       expect(iter).toBeDefined();
@@ -406,11 +449,37 @@ describe('Senzing SDK Integration Tests', () => {
   // ─── Diagnostic ──────────────────────────────────────────────
 
   describe('test_diagnostic', () => {
-    test('getRepositoryInfo returns valid JSON', () => {
+    test('getRepositoryInfo returns valid JSON with a repositoryId', () => {
       const raw = diagnostic.getRepositoryInfo();
       const info = JSON.parse(raw);
       expect(typeof info).toBe('object');
       expect(info).not.toBeNull();
+      expect(typeof info.repositoryId).toBe('string');
+    });
+
+    test('purgeRepository refuses another repository ID', () => {
+      expect(() => diagnostic.purgeRepository('not-this-repository')).toThrow(SzConfigurationError);
+      expect(engine.getRecord('CUSTOMERS', '1001')).toContain('1001');
+    });
+
+    test('purgeRepository with the repositoryId removes the records', () => {
+      const { repositoryId } = JSON.parse(diagnostic.getRepositoryInfo());
+      diagnostic.purgeRepository(repositoryId);
+      expect(() => engine.getRecord('CUSTOMERS', '1001')).toThrow(SzNotFoundError);
+    });
+  });
+
+  // ─── Destroy (last: closes the session) ─────────────────────
+
+  describe('test_destroy', () => {
+    test('destroy closes the session: derived objects throw SzSessionClosedError', () => {
+      env.destroy();
+      expect(env.isDestroyed()).toBe(true);
+      expect(() => engine.getRecord('CUSTOMERS', '1001')).toThrow(SzSessionClosedError);
+      expect(() => configMgr.getDefaultConfigId()).toThrow(SzSessionClosedError);
+      expect(() => diagnostic.getRepositoryInfo()).toThrow(SzSessionClosedError);
+      expect(() => env.getEngine()).toThrow(SzEnvironmentDestroyedError);
+      expect(() => env.destroy()).toThrow(SzEnvironmentDestroyedError);
     });
   });
 });

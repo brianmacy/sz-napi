@@ -32,6 +32,10 @@ SzError
   |     +-- SzUnhandledError
   +-- SzReplaceConflictError          (category: 'ReplaceConflict',      severity: 'Warning')
   +-- SzEnvironmentDestroyedError     (category: 'EnvironmentDestroyed', severity: 'Error')
+  +-- SzSessionClosedError            (category: 'SessionClosed',        severity: 'Error')
+  +-- SzSessionCapReachedError        (category: 'SessionCapReached',    severity: 'Error')
+  +-- SzSessionFaultedError           (category: 'SessionFaulted',       severity: 'Critical')
+  +-- SzCloseInCallError              (category: 'CloseInCall',          severity: 'Error')
 ```
 
 Every `SzError` instance exposes:
@@ -192,6 +196,13 @@ retryable error but consider a longer initial backoff.
 ---
 
 ## Common Error Codes
+
+### SzSessionClosedError — the session is closed (Senzing v5)
+
+Senzing v5 runs every engine, config manager and diagnostic on a session.
+`env.destroy()` closes the environment's session, so those objects throw
+`SzSessionClosedError` (SENZ9818) afterwards; the environment's own methods
+throw `SzEnvironmentDestroyedError`. Create a new `SzEnvironment` to continue.
 
 ### SzUnknownDataSourceError — data source not in config
 

@@ -4,26 +4,31 @@
  * Demonstrates Senzing native logging (SzLogging) from Node.js:
  * - Counting log records per module and level with a registered callback
  * - Toggling verbosity at runtime: the default output is a callback whose level is changed with
- *   setDefaultLogLevel (safe at any time, on every Senzing version)
- * - The Senzing 4.5.0 usage rule: set up logging before the engine is initialized and
- *   unregister after destroy()
+ *   setDefaultLogLevel while the engine runs
+ * - Setting up logging with getLogging() before new SzEnvironment(...), so the session's
+ *   initialization messages are captured too
  *
  * Records are delivered asynchronously on the JS thread, so the example waits for the queue to
  * drain before reading what the callbacks received.
  *
  * Prerequisites:
- *   - Senzing runtime 4.5.0 or later installed (brew install --cask senzingsdk on macOS)
+ *   - Senzing v5 runtime installed
  */
 
 import { execSync } from "node:child_process";
 import { existsSync, unlinkSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { SzEnvironment, SzLogLevel, type SzLogRecord } from "@senzing/sdk";
+import { getLogging, SzEnvironment, SzLogLevel, type SzLogRecord } from "@senzing/sdk";
 
 // -- Platform detection -------------------------------------------------------
 const isMac = process.platform === "darwin";
-const senzingBase = isMac ? "/opt/homebrew/opt/senzing/er" : "/opt/senzing/er";
-const supportPath = isMac ? "/opt/homebrew/opt/senzing/data" : "/opt/senzing/data";
+// SENZING_DIR (the `er` directory, or a G2 build's dist) overrides the platform default.
+const senzingBase =
+  process.env.SENZING_DIR ?? (isMac ? "/opt/homebrew/opt/senzing/er" : "/opt/senzing/er");
+// An install keeps the support data beside `er`; a G2 build's dist keeps it inside.
+const supportPath = existsSync(`${senzingBase}/data`)
+  ? `${senzingBase}/data`
+  : `${senzingBase}/../data`;
 
 // -- Configuration ------------------------------------------------------------
 const dbPath = `/tmp/senzing-example-logging-${process.pid}.db`;
@@ -40,10 +45,9 @@ const settings = JSON.stringify({
 if (existsSync(dbPath)) unlinkSync(dbPath);
 execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
-const env = new SzEnvironment("logging-example", settings, false);
-const logging = env.getLogging();
+const logging = getLogging();
 
-// -- Logging setup: before the engine is initialized (Senzing 4.5.0 rule) -------
+// -- Logging setup: before the environment opens its session ------------------
 // 1. Module statistics: every record at TRACE and above, counted per module and level.
 const stats = new Map<string, number>();
 const registration = logging.registerCallback(SzLogLevel.Trace, (record: SzLogRecord) => {
@@ -62,9 +66,10 @@ async function drain(): Promise<void> {
   await sleep(100);
 }
 
+const env = new SzEnvironment("logging-example", settings, false);
 try {
   const configManager = env.getConfigManager();
-  configManager.setDefaultConfig(configManager.createConfig(), "logging example");
+  env.reinitialize(configManager.setDefaultConfig(configManager.createConfig(), "logging example"));
   const engine = env.getEngine();
 
   const load = (batch: string) => {
@@ -91,7 +96,7 @@ try {
 
   console.log(`Default callback: ${quiet} records quiet (ERROR), ${verbose} records verbose (DEBUG)`);
 } finally {
-  // -- Cleanup: destroy first, then change logging (nothing else is logging now)
+  // -- Cleanup: destroy, then restore the default output
   env.destroy();
   registration.unregister();
   logging.setDefaultOutput({ type: "STDERR" }); // replaces the default callback

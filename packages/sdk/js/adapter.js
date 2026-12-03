@@ -27,7 +27,7 @@ class SzDiagnosticNative {
   async checkRepositoryPerformance(secondsToRun) { return this._diagnostic.checkRepositoryPerformance(secondsToRun); }
   async getFeature(featureId) { return this._diagnostic.getFeature(featureId); }
   async getRepositoryInfo() { return this._diagnostic.getRepositoryInfo(); }
-  async purgeRepository() { this._diagnostic.purgeRepository(); }
+  async purgeRepository(expectedRepositoryId) { this._diagnostic.purgeRepository(expectedRepositoryId); }
 }
 
 class SzConfigManagerNative {

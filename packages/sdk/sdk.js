@@ -1,7 +1,7 @@
 'use strict';
 
 const native = require('./index.js');
-const { wrapClass, wrapFunction } = require('./js/wrapper');
+const { wrapClass, wrapConstructor, wrapFunction } = require('./js/wrapper');
 const errors = require('./js/errors');
 const adapters = require('./js/adapter');
 const { installLogging } = require('./js/logging');
@@ -176,7 +176,7 @@ const SzFlags = Object.freeze(
 
 module.exports = {
   // Classes
-  SzEnvironment: native.SzEnvironment,
+  SzEnvironment: wrapConstructor(native.SzEnvironment),
   SzEngine: native.SzEngine,
   SzConfigManager: native.SzConfigManager,
   SzDiagnostic: native.SzDiagnostic,
@@ -216,6 +216,10 @@ module.exports = {
   SzUnhandledError: errors.SzUnhandledError,
   SzReplaceConflictError: errors.SzReplaceConflictError,
   SzEnvironmentDestroyedError: errors.SzEnvironmentDestroyedError,
+  SzSessionClosedError: errors.SzSessionClosedError,
+  SzSessionCapReachedError: errors.SzSessionCapReachedError,
+  SzSessionFaultedError: errors.SzSessionFaultedError,
+  SzCloseInCallError: errors.SzCloseInCallError,
   mapToSzError: errors.mapToSzError,
 
   // Adapter classes (async parsed-JSON wrappers)

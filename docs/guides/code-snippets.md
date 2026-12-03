@@ -51,7 +51,7 @@ Environment lifecycle and setup patterns.
 | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ---------------------------------------------------------------------- |
 | [environment-and-hubs](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/environment-and-hubs/) | Access all subsystem interfaces from SzEnvironment         | `getEngine()`, `getConfigManager()`, `getDiagnostic()`, `getProduct()` |
 | [engine-priming](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/engine-priming/)             | Pre-load engine caches for faster first queries            | `SzEngine.primeEngine()`                                               |
-| [purge-repository](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/purge-repository/)         | Remove all entity data while preserving config             | `SzDiagnostic.purgeRepository()`                                       |
+| [purge-repository](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/purge-repository/)         | Remove all entity data while preserving config             | `SzDiagnostic.purgeRepository(repositoryId)`                                       |
 | [lifecycle-patterns](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/lifecycle-patterns/)     | Proper `try/finally` cleanup, `destroy()`, `isDestroyed()` | `SzEnvironment.destroy()`, `SzEnvironmentDestroyedError`               |
 
 ### Configuration
@@ -123,7 +123,7 @@ Advanced entity manipulation and correction.
 
 ### Logging
 
-Native Senzing logging (Senzing 4.5.0+).
+Native Senzing logging.
 
 | Snippet                                                                                                  | Description                                                    | Key APIs                                                    |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------- |

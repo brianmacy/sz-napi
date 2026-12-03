@@ -2,7 +2,9 @@
  * Purge Repository Snippet
  *
  * Demonstrates adding records, inspecting entity/redo counts, then
- * purging all entity data while preserving the configuration.
+ * purging all entity data while preserving the configuration. Senzing v5
+ * purges only the repository whose ID you pass, so read it from
+ * getRepositoryInfo() first.
  *
  * Run: npx tsx index.ts
  */
@@ -66,8 +68,9 @@ try {
 
   // -- Purge all entity data --------------------------------------------------
 
-  console.log("\nPurging repository (deletes all entity data, preserves config)...");
-  diagnostic.purgeRepository();
+  const { repositoryId } = JSON.parse(diagnostic.getRepositoryInfo());
+  console.log(`\nPurging repository ${repositoryId} (deletes all entity data, preserves config)...`);
+  diagnostic.purgeRepository(repositoryId);
   console.log("Purge complete.");
 
   // -- Verify counts after purge ----------------------------------------------

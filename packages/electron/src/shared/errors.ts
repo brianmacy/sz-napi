@@ -3,7 +3,8 @@ import {
   SzConfigurationError, SzRetryableError, SzDatabaseConnectionLostError,
   SzDatabaseTransientError, SzRetryTimeoutExceededError, SzUnrecoverableError,
   SzDatabaseError, SzLicenseError, SzNotInitializedError, SzUnhandledError,
-  SzReplaceConflictError, SzEnvironmentDestroyedError,
+  SzReplaceConflictError, SzEnvironmentDestroyedError, SzSessionClosedError,
+  SzSessionCapReachedError, SzSessionFaultedError, SzCloseInCallError,
 } from "@senzing/sdk";
 
 export interface SerializedSzError {
@@ -22,7 +23,8 @@ const CLASS_MAP: Record<string, typeof SzError> = {
   SzConfigurationError, SzRetryableError, SzDatabaseConnectionLostError,
   SzDatabaseTransientError, SzRetryTimeoutExceededError, SzUnrecoverableError,
   SzDatabaseError, SzLicenseError, SzNotInitializedError, SzUnhandledError,
-  SzReplaceConflictError, SzEnvironmentDestroyedError,
+  SzReplaceConflictError, SzEnvironmentDestroyedError, SzSessionClosedError,
+  SzSessionCapReachedError, SzSessionFaultedError, SzCloseInCallError,
 };
 
 export function serializeSzError(err: SzError): SerializedSzError {

@@ -6,6 +6,7 @@ mod error;
 mod flags;
 mod logging;
 mod product;
+mod settings;
 
 use napi_derive::napi;
 

@@ -1,5 +1,5 @@
 /**
- * SzLogging integration tests against the real native libSzLogging (Senzing 4.5.0, no mocks).
+ * SzLogging integration tests against the real native libSzLogging (Senzing v5, no mocks).
  *
  * Logging is process-global native state. vitest runs each test file in its own process, and the
  * tests in this file run sequentially; each test resets the default output, format and level
@@ -7,11 +7,12 @@
  * that need fresh native state, or that leave a registration in place for good, run in a child
  * process (`child`).
  *
- * The 4.5.0 usage rule is followed throughout: registrations and default-output changes happen
- * only while no engine is initialized. Log traffic comes from a real engine lifecycle
- * (`runEngine`: environment, config manager, engine, one record, destroy). Its config-manager
- * init logs `SzConfigMgr_init([<module name>], ...)` at TRACE, so each lifecycle's records can be
- * told apart by the module name passed to the environment.
+ * Every logging call is allowed at any time on the v5 API. Log traffic comes from a real engine
+ * lifecycle (`runEngine`: environment and session, engine, one record, destroy); its records name
+ * the session (`record.session`, the module name passed to the environment), so each lifecycle's
+ * records can be told apart. `emitError(marker)` makes native log one deterministic ERROR on the
+ * calling thread, without an engine: `setDefaultOutput` with a file native cannot open logs
+ * `Failed to create file log sink for '<path>'` and keeps the previous output.
  *
  * Records are delivered asynchronously on the JS thread, so tests `await settle(...)` before
  * asserting on what a callback received.
@@ -33,7 +34,6 @@ const {
   SzLogLevel,
   SzLogFormat,
   SzBadInputError,
-  SzConfigurationError,
 } = sdk;
 
 type LogRecord = {
@@ -43,16 +43,18 @@ type LogRecord = {
   message: string;
   timestampNs?: bigint;
   threadId?: bigint;
+  session?: string;
 };
 
-const NEWER = 'requires Senzing >= 4.5.1/4.6.0';
 const LEVELS = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'CRITICAL', 'OFF'];
 const FORMATS = ['LEGACY', 'JSONL', 'BARE', 'DEFAULT'];
 
 const isMac = process.platform === 'darwin';
-// SENZING_DIR (the `er` directory, as for the sz-rust-sdk build) overrides the platform default.
+// SENZING_DIR (the `er` directory, or a G2 build's dist, as for the sz-rust-sdk build) overrides
+// the platform default. An install keeps data beside `er`; a G2 dist keeps it inside.
 const senzingBase = process.env.SENZING_DIR || (isMac ? '/opt/homebrew/opt/senzing/er' : '/opt/senzing/er');
-const supportPath = path.join(senzingBase, '..', 'data');
+const distData = path.join(senzingBase, 'data');
+const supportPath = fs.existsSync(distData) ? distData : path.join(senzingBase, '..', 'data');
 const schemaPath = path.join(senzingBase, 'resources/schema/szcore-schema-sqlite-create.sql');
 const dbPath = path.join(os.tmpdir(), `sz-logging-test-${process.pid}.db`);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sz-logging-test-'));
@@ -77,7 +79,7 @@ function logging() {
 
 /**
  * Runs one full engine lifecycle and destroys it, so nothing logs afterwards. Returns the module
- * name, which appears in the TRACE `SzConfigMgr_init([<name>], ...)` message.
+ * name, which is the session name its records carry.
  */
 function runEngine(): string {
   lifecycles += 1;
@@ -106,9 +108,22 @@ async function settle(...arrays: unknown[][]): Promise<void> {
   }
 }
 
-/** The TRACE `SzConfigMgr_init` record of the lifecycle `name`. */
-function initRecord(records: LogRecord[], name: string): LogRecord | undefined {
-  return records.find((r) => r.message.includes(`SzConfigMgr_init([${name}]`));
+/** The first record of the lifecycle `name` (logged for its session). */
+function sessionRecord(records: LogRecord[], name: string): LogRecord | undefined {
+  return records.find((r) => r.session === name);
+}
+
+/**
+ * Makes native log one ERROR containing `marker`, on the calling thread: a default output native
+ * cannot open (its parent is a regular file) is refused with `SzBadInputError` and the previous
+ * output is kept.
+ */
+function emitError(marker: string): void {
+  const blocker = path.join(scratch, 'not-a-directory');
+  fs.writeFileSync(blocker, '');
+  expect(() => logging().setDefaultOutput({ type: 'FILE', path: path.join(blocker, `${marker}.log`) })).toThrow(
+    SzBadInputError,
+  );
 }
 
 const sdkPath = path.join(__dirname, '..', 'sdk.js');
@@ -157,19 +172,6 @@ function child(body: string, nodeArgs: string[] = []) {
   return { ...run, result };
 }
 
-/** Asserts the "requires a newer Senzing" stub error naming `fn`. */
-function expectRequiresNewer(call: () => unknown, fn: string) {
-  let error: any;
-  try {
-    call();
-  } catch (e) {
-    error = e;
-  }
-  expect(error).toBeInstanceOf(SzConfigurationError);
-  expect(error.message).toContain(NEWER);
-  expect(error.message).toContain(fn);
-}
-
 describeIfRuntime('SzLogging (native libSzLogging)', () => {
   beforeAll(() => {
     if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
@@ -187,7 +189,6 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   beforeEach(() => {
     const log = logging();
     log.setDefaultOutput({ type: 'NULL' });
-    // Senzing 4.5.0 resets the format on setDefaultOutput; 4.5.1 / 4.6.0 keep it. Reset it here.
     log.setDefaultFormat('LEGACY');
     log.setDefaultLogLevel('ERROR');
   });
@@ -329,15 +330,15 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     await settle(records);
 
     expect(records.length).toBeGreaterThan(0);
-    const init = initRecord(records, name);
-    expect(init).toBeDefined();
-    expect(init!.level).toBe('TRACE');
-    expect(init!.module).toBe('szstatic');
-    expect(init!.threadHash).toMatch(/^[0-9a-f]+$/);
-    expect(init!.message.startsWith('SzConfigMgr_init(')).toBe(true);
-    // Senzing 4.5.0 callbacks receive neither the time nor the thread id.
-    expect(init!.timestampNs).toBeUndefined();
-    expect(init!.threadId).toBeUndefined();
+    const first = sessionRecord(records, name);
+    expect(first).toBeDefined();
+    expect(first!.module).toBe('szstatic');
+    expect(first!.threadHash).toMatch(/^[0-9a-f]+$/);
+    expect(typeof first!.timestampNs).toBe('bigint');
+    expect(typeof first!.threadId).toBe('bigint');
+    // UTC nanoseconds: within a minute of now.
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    expect(nowNs - first!.timestampNs! < 60_000_000_000n).toBe(true);
     for (const r of records) {
       expect(LEVELS.slice(0, -1)).toContain(r.level);
       expect(typeof r.module).toBe('string');
@@ -411,21 +412,24 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
         received.json.push(r.message),
       ),
     );
-    const name = runEngine();
+    const marker = 'formats-marker';
+    emitError(marker);
     registrations.forEach((r) => r.unregister());
     await settle(...Object.values(received));
 
-    const find = (key: string) => received[key].find((m) => m.includes(`SzConfigMgr_init([${name}]`));
+    const find = (key: string) => received[key].find((m) => m.includes(marker));
     for (const key of ['level', 'object', 'BARE', 'DEFAULT']) {
-      expect(find(key)?.startsWith(`SzConfigMgr_init([${name}]`)).toBe(true);
+      expect(find(key)?.startsWith('Failed to create file log sink')).toBe(true);
     }
-    expect(find('LEGACY')).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} \[szstatic:[0-9a-f]+\] \S+: SzConfigMgr_init\(/);
+    expect(find('LEGACY')).toMatch(
+      /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} \[szstatic:[0-9a-f]+\] ERR: Failed to create file log sink/,
+    );
     for (const key of ['JSONL', 'json']) {
       const json = JSON.parse(find(key)!);
       expect(typeof json.timestamp).toBe('string');
-      expect(json.severity).toBe('trace');
+      expect(json.severity).toBe('error');
       expect(json.module).toMatch(/^szstatic:/);
-      expect(json.message.startsWith('SzConfigMgr_init(')).toBe(true);
+      expect(json.message).toContain(marker);
     }
   });
 
@@ -482,12 +486,16 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(() => registration.setLevel('INFO')).toThrow(/already unregistered or leaked/);
   });
 
-  test('setLevel / getLevel are stubbed until Senzing 4.5.1 / 4.6.0', () => {
+  test('setLevel / getLevel change and read a registration\'s level', () => {
     const log = logging();
     const registration = log.registerCallback('ERROR', () => {});
     try {
-      expectRequiresNewer(() => registration.setLevel('TRACE'), 'SzLogging_setCallbackLevel');
-      expectRequiresNewer(() => registration.getLevel(), 'SzLogging_getCallbackLevel');
+      expect(registration.getLevel()).toBe('ERROR');
+      registration.setLevel('trace');
+      expect(registration.getLevel()).toBe('TRACE');
+      expect(log.getEffectiveLogLevel()).toBe('TRACE');
+      registration.setLevel(SzLogLevel.Critical);
+      expect(log.getEffectiveLogLevel()).toBe('ERROR');
       expect(() => registration.setLevel('LOUD')).toThrow(SzBadInputError);
     } finally {
       registration.unregister();
@@ -496,25 +504,48 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(registration.level).toBeUndefined();
   });
 
-  // -- Stubs -------------------------------------------------------------------
+  // -- Default getters and thread-local delivery ---------------------------------
 
-  test('default getters are stubbed until Senzing 4.5.1 / 4.6.0', () => {
+  test('default getters read back the setters', () => {
     const log = logging();
-    expectRequiresNewer(() => log.getDefaultOutput(), 'SzLogging_getDefaultOutput');
-    expectRequiresNewer(() => log.getDefaultFormat(), 'SzLogging_getDefaultFormatter');
-    expectRequiresNewer(() => log.getDefaultLogLevel(), 'SzLogging_getDefaultLogLevel');
+    expect(log.getDefaultOutput()).toEqual({ type: 'NULL' });
+    expect(log.getDefaultFormat()).toBe('LEGACY');
+    expect(log.getDefaultLogLevel()).toBe('ERROR');
+
+    const file = path.join(scratch, 'getters.log');
+    log.setDefaultOutput({ type: 'FILE', path: file, append: true });
+    log.setDefaultFormat('jsonl');
+    log.setDefaultLogLevel('warning');
+    expect(log.getDefaultOutput()).toEqual({ type: 'FILE', path: file, append: true });
+    expect(log.getDefaultFormat()).toBe('JSONL');
+    expect(log.getDefaultLogLevel()).toBe('WARN');
+
+    log.setDefaultCallback('ERROR', () => {});
+    expect(log.getDefaultOutput()).toEqual({ type: 'CALLBACK' });
+    log.setDefaultOutput({ type: 'NULL' });
+    expect(log.getDefaultOutput()).toEqual({ type: 'NULL' });
   });
 
-  test('thread-local registration and capture are stubbed on Senzing 4.5.0', () => {
+  test('thread-local registration and capture receive this thread\'s records', async () => {
     const log = logging();
-    const fn = 'SzLogging_registerThreadLocalCallback';
-    expectRequiresNewer(() => log.registerThreadLocalCallback('TRACE', () => {}), fn);
-    expectRequiresNewer(
-      () => log.registerThreadLocalCallback({ minLevel: 'DEBUG', format: 'JSONL' }, () => {}),
-      fn,
+    const local: LogRecord[] = [];
+    const registration = log.registerThreadLocalCallback({ minLevel: 'ERROR', format: 'BARE' }, (r: LogRecord) =>
+      local.push(r),
     );
-    expectRequiresNewer(() => log.captureThreadLogs('TRACE'), fn);
-    expectRequiresNewer(() => log.captureThreadLogs({ minLevel: 'INFO' }), fn);
+    const capture = log.captureThreadLogs('TRACE');
+    expect(log.getEffectiveLogLevel()).toBe('TRACE');
+    emitError('thread-local-marker');
+    const captured: LogRecord[] = capture.finish();
+    expect(capture.finish()).toEqual([]);
+    registration.unregister();
+    await settle(local);
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0].level).toBe('ERROR');
+    expect(captured[0].message).toContain('thread-local-marker');
+    expect(captured[0].session).toBeUndefined(); // a process-level message
+    expect(typeof captured[0].timestampNs).toBe('bigint');
+    expect(local.map((r) => r.message)).toEqual(captured.map((r) => r.message));
     expect(() => log.captureThreadLogs('LOUD')).toThrow(SzBadInputError);
     expect(log.getEffectiveLogLevel()).toBe('ERROR');
   });
@@ -527,12 +558,18 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(() => log.setDefaultOutput({ type: 'FILE' })).toThrow(/needs a path/);
     expect(() => log.setDefaultOutput({ type: 'FILE', path: '' })).toThrow(/empty/);
     expect(() => log.setDefaultOutput({ type: 'SYSLOG' })).toThrow(/unknown log output type/);
+  });
+
+  test('append: true keeps the existing content of a FILE output', () => {
+    const log = logging();
     const appendPath = path.join(scratch, 'append.log');
-    expectRequiresNewer(
-      () => log.setDefaultOutput({ type: 'FILE', path: appendPath, append: true }),
-      'SZ_LOG_OUTPUT_FILE_APPEND',
-    );
-    expect(fs.existsSync(appendPath)).toBe(false);
+    fs.writeFileSync(appendPath, 'KEEP\n');
+    log.setDefaultOutput({ type: 'FILE', path: appendPath, append: true });
+    emitError('append-marker'); // logged to the kept (append) output
+    log.setDefaultOutput({ type: 'NULL' });
+    const text = fs.readFileSync(appendPath, 'utf8');
+    expect(text.startsWith('KEEP\n')).toBe(true);
+    expect(text).toContain('append-marker');
   });
 
   test('every settable output kind is accepted, case-insensitively', () => {
@@ -572,32 +609,28 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(fs.existsSync(file)).toBe(true);
     fs.writeFileSync(file, 'PREEXISTING\n');
     log.setDefaultOutput({ type: 'FILE', path: file }); // native truncates when it opens
-    log.setDefaultFormat(SzLogFormat.Legacy); // after the output: 4.5.0 resets it, 4.5.1+ keeps it
-    log.setDefaultLogLevel('TRACE');
-    const name = runEngine();
-    log.setDefaultOutput({ type: 'NULL' }); // 4.5.0: destroy() does not flush; replacing does
+    log.setDefaultLogLevel('DEBUG');
+    expect(log.getDefaultFormat()).toBe('LEGACY'); // setDefaultOutput keeps the format
+    runEngine(); // its destroy() flushes the file
 
     const text = fs.readFileSync(file, 'utf8');
     expect(text).not.toContain('PREEXISTING');
-    const line = text.split('\n').find((l) => l.includes(`SzConfigMgr_init([${name}]`));
-    expect(line).toMatch(/\[szstatic:[0-9a-f]+\] TRCE: SzConfigMgr_init\(/);
+    expect(text).toMatch(/\[szstatic:[0-9a-f]+\] DBUG: /);
   });
 
   test('the default output writes JSONL when the format is set after the output', () => {
     const log = logging();
     const file = path.join(scratch, 'default.jsonl');
     log.setDefaultOutput({ type: 'FILE', path: file });
-    log.setDefaultFormat(SzLogFormat.Jsonl); // 4.5.0: setDefaultOutput resets the format
+    log.setDefaultFormat(SzLogFormat.Jsonl);
     log.setDefaultLogLevel(SzLogLevel.Trace);
     const name = runEngine();
     log.setDefaultOutput({ type: 'NULL' });
 
-    const line = fs
-      .readFileSync(file, 'utf8')
-      .split('\n')
-      .find((l) => l.includes(`SzConfigMgr_init([${name}]`));
-    const json = JSON.parse(line!);
-    expect(json.severity).toBe('trace');
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const json = lines.find((l) => l.session === name);
+    expect(json).toBeDefined();
+    expect(LEVELS.map((l) => l.toLowerCase())).toContain(json.severity);
     expect(json.module).toMatch(/^szstatic:/);
     expect(typeof json.timestamp).toBe('string');
   });
@@ -634,7 +667,7 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     log.setDefaultOutput({ type: 'NULL' });
     await settle(first, second);
     expect(first).toHaveLength(0);
-    expect(initRecord(second, name)?.message.startsWith('SzConfigMgr_init(')).toBe(true);
+    expect(sessionRecord(second, name)).toBeDefined();
   });
 
   // -- Process lifetime --------------------------------------------------------
@@ -642,7 +675,7 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   test('registrations and default callbacks do not keep the process alive', () => {
     const script = `
       const sdk = require(${JSON.stringify(path.join(__dirname, '..', 'sdk.js'))});
-      const logging = new sdk.SzEnvironment('sz-logging-exit', '{}').getLogging();
+      const logging = sdk.getLogging();
       logging.setDefaultOutput({ type: 'NULL' });
       logging.registerCallback('TRACE', () => {});
       logging.setDefaultCallback('ERROR', () => {});
@@ -717,8 +750,7 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     const registration = log.registerCallback('TRACE', (r: LogRecord) => {
       records.push(r);
       if (records.length === 1) {
-        // Runs on the event loop after runEngine() returned (destroy() done): the 4.5.0 usage
-        // rule holds, and none of this runs on native's logging stack.
+        // Runs on the event loop after runEngine() returned, not on native's logging stack.
         registration.unregister();
         nested = log.registerCallback('DEBUG', () => {});
         inside.push(log.getEffectiveLogLevel());
@@ -732,7 +764,7 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
 
     expect(inside).toEqual(['DEBUG', 'ERROR']);
     expect(records.length).toBeGreaterThan(1); // queued before the unregister: still delivered
-    expect(initRecord(records, name)).toBeDefined();
+    expect(sessionRecord(records, name)).toBeDefined();
 
     const count = records.length;
     runEngine();
@@ -750,13 +782,13 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     log.setDefaultOutput({ type: 'NULL' });
     await settle(records);
 
-    const init = initRecord(records, name);
-    expect(init?.level).toBe('TRACE');
-    const json = JSON.parse(init!.message);
-    expect(json.severity).toBe('trace');
+    const record = sessionRecord(records, name);
+    expect(record).toBeDefined();
+    const json = JSON.parse(record!.message);
+    expect(json.severity).toBe(record!.level === 'WARN' ? 'warning' : record!.level.toLowerCase());
     expect(json.module).toMatch(/^szstatic:/);
+    expect(json.session).toBe(name);
     expect(typeof json.timestamp).toBe('string');
-    expect(json.message.startsWith(`SzConfigMgr_init([${name}]`)).toBe(true);
   });
 
   // -- Child processes: uncaught exceptions, workers, GC, verboseLogging ----------
@@ -851,5 +883,5 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(levelAfterVerboseInit("log.setDefaultLogLevel('ERROR');")).toBe('ERROR');
     expect(levelAfterVerboseInit("log.setDefaultFormat('LEGACY');")).toBe('ERROR');
     expect(levelAfterVerboseInit("log.setDefaultCallback('ERROR', () => {});")).toBe('ERROR');
-  });
+  }, 60000); // four sequential child processes, each a full environment and session init
 });

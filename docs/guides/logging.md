@@ -6,53 +6,42 @@ category: Reference
 
 # Logging
 
-`@senzing/sdk` exposes Senzing's native logging library (libSzLogging, first shipped in Senzing
-4.5.0, the minimum version this SDK supports) through `getLogging()` (a module-level function
+`@senzing/sdk` exposes Senzing's native logging library (libSzLogging, the Senzing v5 API)
+through `getLogging()` (a module-level function
 that needs no environment) or `env.getLogging()`. You can receive log records in JavaScript,
 route the default output to stderr, stdout, a file or nowhere, choose the message format, and
 change the level at runtime.
 
 All logging state lives in native libSzLogging. The SDK keeps no registry, dispatcher, cache or
 formatter of its own: every call is one native call, and every registration is its own native
-registration. The API mirrors the Rust SDK (`sz-rust-sdk` 4.5.0) in camelCase.
+registration. The API mirrors the Rust SDK (`sz-rust-sdk`, v5) in camelCase.
 
 ## Quick start
 
 ```typescript
 import { SzEnvironment, SzLogLevel, getLogging } from "@senzing/sdk";
 
-const env = new SzEnvironment("my-app", settings);
 const logging = getLogging();              // no environment or native initialization needed
 
 logging.setDefaultOutput({ type: "NULL" }); // the callback is the only sink
 const registration = logging.registerCallback(SzLogLevel.Info, (record) => {
-  console.log(`[${record.level}] ${record.module}: ${record.message}`);
+  console.log(`[${record.level}] ${record.session ?? "-"}: ${record.message}`);
 });
 
-const engine = env.getEngine();            // initialization messages reach the callback
+const env = new SzEnvironment("my-app", settings); // opening the session is logged
+const engine = env.getEngine();
 // ... use the engine ...
 env.destroy();
-registration.unregister();                 // after destroy: nothing else is logging
+registration.unregister();
 ```
 
-## The Senzing 4.5.0 usage rule
+## Any time, any thread
 
-**Change registrations, the default callback, the default output or the default format only while
-no engine threads are running: before the first engine initialization or after `destroy()`.**
-`setDefaultLogLevel` and `getEffectiveLogLevel` are safe at any time.
-
-- "Before the first engine initialization" means before the first `getEngine()`,
-  `getDiagnostic()` or `reinitialize()`.
-- Senzing starts its own threads at engine initialization that log until `destroy()`, so finishing
-  your own work is not enough.
-- The SDK does not enforce the rule. Senzing 4.5.0 rebuilds its sink list for these calls without
-  synchronizing with threads that are logging; the full concurrency guarantees need a newer
-  Senzing (GDEV-4960).
-
-`getLogging()` and `env.getLogging()` work before the engine is initialized and also after
-`destroy()`, which is when the rule allows these changes. Prefer the module-level `getLogging()`:
-it creates no `SzEnvironment` handle, so holding it never makes `destroy()` fail with "other
-references still exist".
+On the Senzing v5 logging API every call (registering, unregistering, changing the default output,
+format or level) is allowed at any time and from any thread, including while engine threads log.
+`new SzEnvironment(...)` opens the session, which logs, so register callbacks with the
+module-level `getLogging()` before it to capture those messages. `getLogging()` and
+`env.getLogging()` also work after `destroy()`.
 
 ## Delivery: asynchronous, non-blocking
 
@@ -84,10 +73,11 @@ thread-safe function, so a logging thread never waits for the event loop:
   | ------------- | --------------------- | ---------------------------------------------------------------------------------- |
   | `level`       | `SzLogLevel`          | Never `'OFF'`                                                                       |
   | `module`      | `string`              | Native's module up to its last `:` (`szstatic`)                                     |
-  | `threadHash`  | `string \| undefined` | After the last `:` (`82eb15f5faba9bab`); the per-thread handle on Senzing 4.5.0      |
+  | `threadHash`  | `string \| undefined` | After the last `:` (`82eb15f5faba9bab`); records from one thread share it            |
   | `message`     | `string`              | As native formatted it for this registration                                        |
-  | `timestampNs` | `bigint \| undefined` | UTC nanoseconds since the epoch; `undefined` until Senzing 4.5.1 / 4.6.0             |
-  | `threadId`    | `bigint \| undefined` | OS thread id; `undefined` until Senzing 4.5.1 / 4.6.0                               |
+  | `timestampNs` | `bigint \| undefined` | UTC nanoseconds since the epoch                                                     |
+  | `threadId`    | `bigint \| undefined` | OS thread id                                                                        |
+  | `session`     | `string \| undefined` | The session the message was logged for (the `SzEnvironment` module name); `undefined` for a process-level message |
 
 - An exception thrown by a callback is reported as an uncaught exception
   (`process.on('uncaughtException')`), as for any event callback, and delivery continues. Catch
@@ -96,8 +86,7 @@ thread-safe function, so a logging thread never waits for the event loop:
   exits.** When the worker exits, its pending records are discarded and later records are skipped
   before they are copied, but the native registration cannot be removed once its JavaScript
   environment is gone: it stays registered for the rest of the process and keeps the effective
-  level at or below its `minLevel` (the SDK never unregisters from an environment-teardown hook,
-  since that could race engine threads, which is unsafe on Senzing 4.5.0).
+  level at or below its `minLevel`.
 
 ## Re-entrancy
 
@@ -108,10 +97,6 @@ callback, which runs inside native). So inside a callback you may:
 - call `registerCallback`, `setDefaultCallback`, `setDefaultOutput`, `setDefaultFormat`,
   `setDefaultLogLevel`,
 - call the engine.
-
-The Senzing 4.5.0 usage rule still applies to these calls: change registrations and the default
-output only while no engine threads run. A record logged during a synchronous engine call is
-delivered after that call returns, so a callback that runs after `destroy()` is within the rule.
 
 ## Process lifetime
 
@@ -138,14 +123,14 @@ Remove a registration with `unregister()` (idempotent) or by disposal:
 
 Records already queued when you unregister are still delivered.
 
-**Garbage collection never unregisters.** It runs at arbitrary times, possibly while engine threads
-log, which the 4.5.0 usage rule forbids. A registration that becomes unreachable without
+**Garbage collection never unregisters:** a registration's lifetime is explicit, never tied to when
+GC happens to run. A registration that becomes unreachable without
 `unregister()` stays registered for the rest of the process, like `leak()`: its callback keeps
 running and the effective level stays at or below its `minLevel`. The SDK emits a process warning
 (code `SZ_LOG_REGISTRATION_COLLECTED`) when such a registration is collected, so the leak is
 visible. Call `leak()` to keep a registration on purpose without the warning.
 
-`registration.getLevel()` / `setLevel()` need Senzing 4.5.1 / 4.6.0 (see below);
+`registration.getLevel()` / `setLevel()` read and change a registration's level;
 `registration.getDropped()` counts records dropped by `maxQueued`.
 
 Arguments of the wrong shape (`registerCallback({}, fn)`, a non-function callback, a non-string
@@ -158,21 +143,21 @@ level) throw `SzBadInputError` naming the field and the value received.
 | `setDefaultOutput({ type: "STDERR" })`              | The native default                                                         |
 | `setDefaultOutput({ type: "STDOUT" })`              | Standard output                                                            |
 | `setDefaultOutput({ type: "FILE", path })`          | Truncates and writes `path`; missing parent directories are created        |
+| `setDefaultOutput({ type: "FILE", path, append: true })` | Appends to `path`                                                     |
 | `setDefaultOutput({ type: "NULL" })`                | Discard; only registered callbacks receive messages                        |
 | `setDefaultCallback(options, callback)`             | The default output is a callback, at `minLevel`, in `format` (default BARE) |
 | `setDefaultFormat(format)`                          | The default output's format                                                |
 | `setDefaultLogLevel(level)`                         | The default output's level; safe at any time                               |
 | `getEffectiveLogLevel()`                            | The minimum over the default output and every registration                 |
+| `getDefaultOutput()`, `getDefaultFormat()`, `getDefaultLogLevel()` | Read back the default output's settings (`'CALLBACK'` after `setDefaultCallback`) |
 
-- On Senzing 4.5.0 `setDefaultOutput` resets the format to `'LEGACY'`, so call `setDefaultFormat`
-  **after** it.
-- A `'FILE'` output is opened for append first and throws `SzBadInputError` naming the path if it
-  cannot be opened (Senzing 4.5.0 reports no status); the previous output is kept.
-- **Flushing:** a file output is flushed when the output is replaced or at process exit. On
-  Senzing 4.5.0 `destroy()` does not flush it, so call `setDefaultOutput(...)` after `destroy()`
-  before reading the file.
+- `setDefaultOutput` keeps the default level and format.
+- A `'FILE'` output that native cannot open throws `SzBadInputError` naming the path; the previous
+  output is kept.
+- **Flushing:** a file output is flushed when the output is replaced, by `destroy()`, and at
+  process exit.
 - A default callback has no handle. It stays until `setDefaultOutput` or another
-  `setDefaultCallback` replaces it; on Senzing 4.5.0 a replaced callback is leaked, so set it once.
+  `setDefaultCallback` replaces it; native then releases the replaced callback.
 - `setDefaultLogLevel`, `setDefaultFormat` and `setDefaultCallback` mark logging as configured by
   the application: from then on the environment's `verboseLogging` no longer changes the default
   level or format at engine initialization.
@@ -186,31 +171,21 @@ case-insensitive; `"warning"` and `"json"` are accepted. An unknown name throws 
 | Format    | Message                                                                              |
 | --------- | ------------------------------------------------------------------------------------ |
 | `LEGACY`  | `YYYY-MM-DD HH:MM:SS.mmm [module:hash] SEV: msg` (local time)                         |
-| `JSONL`   | `{"timestamp": ..., "module": ..., "severity": ..., "message": ...}`                  |
+| `JSONL`   | `{"timestamp": ..., "module": ..., "session": ..., "severity": ..., "message": ...}` (`session` only for a session's message) |
 | `BARE`    | The message text only                                                                |
 | `DEFAULT` | spdlog's default pattern for the default output; the message only for a callback     |
 
 Native writes its own level spellings in formatted messages: JSONL `severity` is lower case with
 `warning`; LEGACY tags are `TRCE`, `DBUG`, `INFO`, `WARN`, `ERR`, `CRIT`.
 
-## Needs Senzing 4.5.1 / 4.6.0
+## Thread-local delivery
 
-These are part of the final API but throw `SzConfigurationError` (naming the native function and
-"requires Senzing >= 4.5.1/4.6.0") on Senzing 4.5.0. There is no runtime version detection.
+`registerThreadLocalCallback(options, callback)` delivers only the records logged on the calling
+OS thread (for the JS thread, the synchronous SDK calls it makes). `captureThreadLogs(options)`
+collects them synchronously until `finish()`, which returns the records:
 
-| API                                                        | Native feature                                       |
-| ---------------------------------------------------------- | ---------------------------------------------------- |
-| `registration.setLevel(level)`, `registration.getLevel()`  | Per-callback levels                                  |
-| `getDefaultOutput()`, `getDefaultFormat()`, `getDefaultLogLevel()` | Default-state getters                        |
-| `setDefaultOutput({ type: "FILE", path, append: true })`   | Append mode                                          |
-| `registerThreadLocalCallback(...)`, `captureThreadLogs(...)` | Thread-local delivery (4.5.0 never delivers, GDEV-4960) |
-| `record.timestampNs`, `record.threadId`                    | `undefined` until then                               |
-
-Until then, use `setDefaultLogLevel` to change verbosity at runtime and group records by
-`threadHash` instead of registering per thread.
-
-## See also
-
-- [log-callback snippet](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/logging/log-callback/)
-- [logging example](https://github.com/brianmacy/sz-napi/tree/main/examples/logging/) (module
-  statistics, runtime verbosity toggle)
+```typescript
+const capture = logging.captureThreadLogs("DEBUG");
+engine.addRecord("CUSTOMERS", "1001", record);
+const records = capture.finish(); // this thread's records, no event-loop delivery
+```
