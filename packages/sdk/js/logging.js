@@ -1,12 +1,13 @@
 'use strict';
 
-// JS-side additions to the native SzLogging binding: argument validation (SzBadInputError naming
-// the bad field instead of napi's type-conversion text) and a diagnostic warning for
-// registrations that are garbage-collected without `unregister()` / `leak()`. No logging state is
-// kept here: every call still goes straight to native.
+// The public static `SzLogging` class over the native binding's static methods, with argument
+// validation (SzBadInputError naming the bad field instead of napi's type-conversion text) and a
+// diagnostic warning for registrations that are garbage-collected without `unregister()` /
+// `leak()`. No logging state is kept here: every call still goes straight to native.
 
 const { inspect } = require('util');
 const { SzBadInputError } = require('./errors');
+const { wrapFunction } = require('./wrapper');
 
 const MAX_QUEUED_LIMIT = 0xffffffff;
 
@@ -81,10 +82,11 @@ const LOGGING_CHECKS = {
 };
 const REGISTRATION_CHECKS = { setLevel: checkLevel };
 
-function addChecks(NativeClass, checks) {
+// Adds `checks` to methods of `target` (a prototype).
+function addChecks(target, checks) {
   for (const [name, check] of Object.entries(checks)) {
-    const original = NativeClass.prototype[name];
-    NativeClass.prototype[name] = function checked(...args) {
+    const original = target[name];
+    target[name] = function checked(...args) {
       check(...args);
       return original.apply(this, args);
     };
@@ -108,15 +110,15 @@ function minLevelOf(options) {
   return typeof options === 'string' ? options : options.minLevel;
 }
 
-function watchRegistrations(NativeLogging, NativeRegistration) {
-  for (const name of ['registerCallback', 'registerThreadLocalCallback']) {
-    const original = NativeLogging.prototype[name];
-    NativeLogging.prototype[name] = function watched(options, callback) {
-      const registration = original.call(this, options, callback);
-      collected.register(registration, String(minLevelOf(options)).trim().toUpperCase(), registration);
-      return registration;
-    };
-  }
+function watched(register) {
+  return (options, callback) => {
+    const registration = register(options, callback);
+    collected.register(registration, String(minLevelOf(options)).trim().toUpperCase(), registration);
+    return registration;
+  };
+}
+
+function watchRegistrations(NativeRegistration) {
   for (const name of ['unregister', 'leak']) {
     const original = NativeRegistration.prototype[name];
     NativeRegistration.prototype[name] = function released() {
@@ -124,7 +126,7 @@ function watchRegistrations(NativeLogging, NativeRegistration) {
       return original.call(this);
     };
   }
-  // `using registration = logging.registerCallback(...)` unregisters at scope exit.
+  // `using registration = SzLogging.registerCallback(...)` unregisters at scope exit.
   if (typeof Symbol.dispose === 'symbol') {
     NativeRegistration.prototype[Symbol.dispose] = function dispose() {
       this.unregister();
@@ -132,11 +134,61 @@ function watchRegistrations(NativeLogging, NativeRegistration) {
   }
 }
 
-/** Installs validation and the collection warning on the (already error-wrapped) classes. */
+// The static methods of `SzLogging`, all forwarded to the native class's statics.
+const LOGGING_METHODS = [
+  'registerCallback',
+  'registerThreadLocalCallback',
+  'captureThreadLogs',
+  'setDefaultCallback',
+  'setDefaultOutput',
+  'getDefaultOutput',
+  'setDefaultFormat',
+  'getDefaultFormat',
+  'setDefaultLogLevel',
+  'getDefaultLogLevel',
+  'getEffectiveLogLevel',
+];
+const WATCHED = new Set(['registerCallback', 'registerThreadLocalCallback']);
+
+/**
+ * The public `SzLogging`: a static class (only static methods, like `Math`; `new` throws).
+ * Logging is process-global native state, independent of every `SzEnvironment`, so there is no
+ * instance to create, keep alive or destroy. Each static method validates its arguments, calls
+ * the native static and maps native errors to `SzError` classes.
+ */
+function createSzLogging(NativeLogging) {
+  class SzLogging {
+    constructor() {
+      throw new TypeError(
+        'SzLogging is a static class: call its methods on the class, e.g. SzLogging.setDefaultLogLevel("INFO")',
+      );
+    }
+  }
+  for (const name of LOGGING_METHODS) {
+    const mapped = wrapFunction(NativeLogging[name]);
+    const call = (...args) => mapped.apply(NativeLogging, args);
+    const check = LOGGING_CHECKS[name];
+    const checked = check
+      ? (...args) => {
+          check(...args);
+          return call(...args);
+        }
+      : call;
+    const method = WATCHED.has(name) ? watched(checked) : checked;
+    Object.defineProperty(method, 'name', { value: name });
+    Object.defineProperty(SzLogging, name, { value: method, writable: true, configurable: true });
+  }
+  return SzLogging;
+}
+
+/**
+ * Installs validation and the collection warning on the (already error-wrapped) registration
+ * class, and returns the static `SzLogging` class.
+ */
 function installLogging(native) {
-  addChecks(native.SzLogging, LOGGING_CHECKS);
-  addChecks(native.SzLogRegistration, REGISTRATION_CHECKS);
-  watchRegistrations(native.SzLogging, native.SzLogRegistration);
+  addChecks(native.SzLogRegistration.prototype, REGISTRATION_CHECKS);
+  watchRegistrations(native.SzLogRegistration);
+  return createSzLogging(native.SzLogging);
 }
 
 module.exports = { installLogging };

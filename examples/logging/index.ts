@@ -5,8 +5,9 @@
  * - Counting log records per module and level with a registered callback
  * - Toggling verbosity at runtime: the default output is a callback whose level is changed with
  *   setDefaultLogLevel while the engine runs
- * - Setting up logging with getLogging() before new SzEnvironment(...), so the session's
- *   initialization messages are captured too
+ * - SzLogging is a static class that needs no environment: logging is set up before
+ *   new SzEnvironment(...), so the session's initialization messages are captured too, and the
+ *   registration is unregistered after destroy() (there is no ordering rule)
  *
  * Records are delivered asynchronously on the JS thread, so the example waits for the queue to
  * drain before reading what the callbacks received.
@@ -18,7 +19,7 @@
 import { execSync } from "node:child_process";
 import { existsSync, unlinkSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { getLogging, SzEnvironment, SzLogLevel, type SzLogRecord } from "@senzing/sdk";
+import { SzEnvironment, SzLogging, SzLogLevel, type SzLogRecord } from "@senzing/sdk";
 
 // -- Platform detection -------------------------------------------------------
 const isMac = process.platform === "darwin";
@@ -45,19 +46,17 @@ const settings = JSON.stringify({
 if (existsSync(dbPath)) unlinkSync(dbPath);
 execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
-const logging = getLogging();
-
 // -- Logging setup: before the environment opens its session ------------------
 // 1. Module statistics: every record at TRACE and above, counted per module and level.
 const stats = new Map<string, number>();
-const registration = logging.registerCallback(SzLogLevel.Trace, (record: SzLogRecord) => {
+const registration = SzLogging.registerCallback(SzLogLevel.Trace, (record: SzLogRecord) => {
   const key = `${record.module}\t${record.level}`;
   stats.set(key, (stats.get(key) ?? 0) + 1);
 });
 
 // 2. The default output is a callback; setDefaultLogLevel controls what it receives.
 let defaultDelivered = 0;
-logging.setDefaultCallback(SzLogLevel.Error, () => {
+SzLogging.setDefaultCallback(SzLogLevel.Error, () => {
   defaultDelivered += 1;
 });
 
@@ -66,7 +65,7 @@ async function drain(): Promise<void> {
   await sleep(100);
 }
 
-const env = new SzEnvironment("logging-example", settings, false);
+const env = new SzEnvironment("logging-example", settings);
 try {
   const configManager = env.getConfigManager();
   env.reinitialize(configManager.setDefaultConfig(configManager.createConfig(), "logging example"));
@@ -87,19 +86,19 @@ try {
   const quiet = defaultDelivered;
 
   // -- Verbose phase: raise the default level while the engine runs -----------
-  logging.setDefaultLogLevel(SzLogLevel.Debug);
+  SzLogging.setDefaultLogLevel(SzLogLevel.Debug);
   defaultDelivered = 0;
   load("VERBOSE");
   await drain();
   const verbose = defaultDelivered;
-  logging.setDefaultLogLevel(SzLogLevel.Error);
+  SzLogging.setDefaultLogLevel(SzLogLevel.Error);
 
   console.log(`Default callback: ${quiet} records quiet (ERROR), ${verbose} records verbose (DEBUG)`);
 } finally {
   // -- Cleanup: destroy, then restore the default output
   env.destroy();
   registration.unregister();
-  logging.setDefaultOutput({ type: "STDERR" }); // replaces the default callback
+  SzLogging.setDefaultOutput({ type: "STDERR" }); // replaces the default callback
   if (existsSync(dbPath)) unlinkSync(dbPath);
 }
 

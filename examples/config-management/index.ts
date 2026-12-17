@@ -49,7 +49,7 @@ if (existsSync(dbPath)) unlinkSync(dbPath);
 execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
 // -- Initialize ---------------------------------------------------------------
-const env = new SzEnvironment("config-example", settings, false);
+const env = new SzEnvironment("config-example", settings);
 
 try {
   const configManager = env.getConfigManager();

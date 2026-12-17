@@ -71,7 +71,7 @@ describeIfRuntime('tRPC integration tests', () => {
     execSync(`sqlite3 ${config.dbPath} < ${config.schemaPath}`);
 
     // Create environment
-    env = new sdk.SzEnvironment('trpc-test', config.settings, false);
+    env = new sdk.SzEnvironment('trpc-test', config.settings);
 
     // Bootstrap data sources
     const configManager = env.getConfigManager();

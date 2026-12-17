@@ -107,7 +107,7 @@ async function main() {
   execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
   // Initialize the environment
-  const env = new SzEnvironment("entity-graph", settings, false);
+  const env = new SzEnvironment("entity-graph", settings);
 
   // Bootstrap data sources
   const configManager = env.getConfigManager();

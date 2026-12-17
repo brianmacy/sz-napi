@@ -44,7 +44,7 @@ if (existsSync(dbPath)) unlinkSync(dbPath);
 execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
 // -- Create the environment ---------------------------------------------------
-const env = new SzEnvironment("lifecycle-demo", settings, false);
+const env = new SzEnvironment("lifecycle-demo", settings);
 console.log(`Environment created. isDestroyed = ${env.isDestroyed()}`);
 
 try {

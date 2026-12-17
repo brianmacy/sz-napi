@@ -26,7 +26,7 @@ if (!parentPort) {
   const { SzEnvironment, SzFlags } = sdk;
 
   const settings: string = workerData.settings;
-  const env = new SzEnvironment("electron-worker", settings, false);
+  const env = new SzEnvironment("electron-worker", settings);
   const engine = env.getEngine();
   const product = env.getProduct();
 

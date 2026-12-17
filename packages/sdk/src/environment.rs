@@ -1,7 +1,7 @@
 //! NAPI wrapper for the Senzing v5 environment and its one session.
 //!
 //! Senzing v5 splits the v4 environment in two: the process-level environment (runtime settings,
-//! product, logging, configs) and sessions (one repository each, with the engine, config manager
+//! product, configs) and sessions (one repository each, with the engine, config manager
 //! and diagnostic). The JS `SzEnvironment` keeps the v4 shape: its constructor takes the combined
 //! settings document, initializes the environment with the runtime groups and opens ONE session
 //! with the session groups. Every engine, config manager and diagnostic runs on that session.
@@ -10,6 +10,9 @@
 //! same process (another worker thread, say) with the same session settings shares it, so the
 //! process holds one session (one set of datastore connections and one loaded config) per
 //! repository, not one per `SzEnvironment` object.
+//!
+//! Logging is not part of the environment: it is the static `SzLogging` class (process-global
+//! native state), and the environment uses whatever logging is configured.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -17,13 +20,12 @@ use napi_derive::napi;
 use sz_rust_sdk::core::SzSessionCore;
 use sz_rust_sdk::core::environment::SzEnvironmentCore;
 use sz_rust_sdk::error::SzError;
-use sz_rust_sdk::traits::{SzEnvironment, SzLogging, SzSession};
+use sz_rust_sdk::traits::{SzEnvironment, SzSession};
 
 use crate::config_manager::SzConfigManagerWrapper;
 use crate::diagnostic::SzDiagnosticWrapper;
 use crate::engine::SzEngineWrapper;
 use crate::error::sz_error_to_napi;
-use crate::logging::SzLoggingWrapper;
 use crate::product::SzProductWrapper;
 use crate::settings::split_settings;
 
@@ -56,8 +58,6 @@ fn destroyed_error() -> napi::Error {
 pub struct SzEnvironmentWrapper {
     inner: Option<Arc<SzEnvironmentCore>>,
     session: Option<Arc<SzSessionCore>>,
-    /// Kept apart from `inner`: logging is process-global native state, available after destroy.
-    logging: Arc<dyn SzLogging>,
 }
 
 #[napi]
@@ -68,23 +68,19 @@ impl SzEnvironmentWrapper {
     /// initialize the environment and the session groups (`SQL`, `HYBRID` and its clusters, `ER`,
     /// ...) open the session, named `module_name`. A second call in the same process returns the
     /// same environment and session when the settings match, and fails otherwise.
+    ///
+    /// There is no verbose flag: initialization sets native's default output to ERROR and the
+    /// Legacy format unless the application configured logging first (with the static
+    /// `SzLogging`); raise the level with `SzLogging.setDefaultLogLevel`.
     #[napi(constructor)]
-    pub fn new(
-        module_name: String,
-        settings: String,
-        verbose_logging: Option<bool>,
-    ) -> napi::Result<Self> {
-        let verbose = verbose_logging.unwrap_or(false);
+    pub fn new(module_name: String, settings: String) -> napi::Result<Self> {
         let (runtime_settings, session_settings) =
             split_settings(&settings).map_err(sz_error_to_napi)?;
-        let (env, session) =
-            open_shared(&module_name, &runtime_settings, &session_settings, verbose)
-                .map_err(sz_error_to_napi)?;
-        let logging = Arc::from(env.get_logging().map_err(sz_error_to_napi)?);
+        let (env, session) = open_shared(&module_name, &runtime_settings, &session_settings)
+            .map_err(sz_error_to_napi)?;
         Ok(Self {
             inner: Some(env),
             session: Some(session),
-            logging,
         })
     }
 
@@ -171,16 +167,6 @@ impl SzEnvironmentWrapper {
         let product = self.get_inner()?.get_product().map_err(sz_error_to_napi)?;
         Ok(SzProductWrapper::from_inner(product))
     }
-
-    /// Gets the logging interface: native callbacks, levels, formats and the default output.
-    ///
-    /// Logging is process-global native state, available at any time from any thread. Register
-    /// callbacks before `new SzEnvironment(...)` (with the module-level `getLogging()`) to capture
-    /// initialization messages. Unlike the other getters it also works after `destroy()`.
-    #[napi]
-    pub fn get_logging(&self) -> SzLoggingWrapper {
-        SzLoggingWrapper::from_inner(Arc::clone(&self.logging))
-    }
 }
 
 impl SzEnvironmentWrapper {
@@ -204,7 +190,6 @@ fn open_shared(
     module_name: &str,
     runtime_settings: &str,
     session_settings: &str,
-    verbose: bool,
 ) -> Result<(Arc<SzEnvironmentCore>, Arc<SzSessionCore>), SzError> {
     let mut shared = lock_shared();
     if let Some(existing) = shared.as_ref()
@@ -216,11 +201,11 @@ fn open_shared(
                  active SzEnvironment's session uses different session settings (SQL, ...)",
             ));
         }
-        // Refuses a change of runtime settings or verbose logging.
-        let env = SzEnvironmentCore::get_instance(module_name, runtime_settings, verbose)?;
+        // Refuses a change of runtime settings.
+        let env = SzEnvironmentCore::get_instance(module_name, runtime_settings)?;
         return Ok((env, Arc::clone(&existing.session)));
     }
-    let env = SzEnvironmentCore::get_instance(module_name, runtime_settings, verbose)?;
+    let env = SzEnvironmentCore::get_instance(module_name, runtime_settings)?;
     let session = Arc::new(
         env.session_builder()
             .name(module_name)

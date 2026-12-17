@@ -7,8 +7,8 @@ category: Reference
 # Logging
 
 `@senzing/sdk` exposes Senzing's native logging library (libSzLogging, the Senzing v5 API)
-through `getLogging()` (a module-level function
-that needs no environment) or `env.getLogging()`. You can receive log records in JavaScript,
+through `SzLogging`, a static class: every method is static (`SzLogging.registerCallback(...)`)
+and there is nothing to create. You can receive log records in JavaScript,
 route the default output to stderr, stdout, a file or nowhere, choose the message format, and
 change the level at runtime.
 
@@ -19,12 +19,11 @@ registration. The API mirrors the Rust SDK (`sz-rust-sdk`, v5) in camelCase.
 ## Quick start
 
 ```typescript
-import { SzEnvironment, SzLogLevel, getLogging } from "@senzing/sdk";
+import { SzEnvironment, SzLogging, SzLogLevel } from "@senzing/sdk";
 
-const logging = getLogging();              // no environment or native initialization needed
-
-logging.setDefaultOutput({ type: "NULL" }); // the callback is the only sink
-const registration = logging.registerCallback(SzLogLevel.Info, (record) => {
+// No environment needed: SzLogging is a static class.
+SzLogging.setDefaultOutput({ type: "NULL" }); // the callback is the only sink
+const registration = SzLogging.registerCallback(SzLogLevel.Info, (record) => {
   console.log(`[${record.level}] ${record.session ?? "-"}: ${record.message}`);
 });
 
@@ -35,13 +34,21 @@ env.destroy();
 registration.unregister();
 ```
 
+## Independent of the environment
+
+Logging is process-global native state with one implementation, so `SzLogging` is a static class,
+independent of every `SzEnvironment`. There is no logging object to create, keep alive or destroy:
+the only lifetimes are the environment's and each registration's, and neither has to outlive the
+other. Register, unregister and configure before `new SzEnvironment(...)`, while it runs, or after
+`destroy()`, in any order. The environment uses whatever logging is configured.
+
+`new SzEnvironment(...)` opens the session, which logs, so register callbacks before it to capture
+those messages.
+
 ## Any time, any thread
 
 On the Senzing v5 logging API every call (registering, unregistering, changing the default output,
 format or level) is allowed at any time and from any thread, including while engine threads log.
-`new SzEnvironment(...)` opens the session, which logs, so register callbacks with the
-module-level `getLogging()` before it to capture those messages. `getLogging()` and
-`env.getLogging()` also work after `destroy()`.
 
 ## Delivery: asynchronous, non-blocking
 
@@ -59,7 +66,7 @@ thread-safe function, so a logging thread never waits for the event loop:
   while the cap is reached are dropped and counted by `registration.getDropped()`:
 
   ```typescript
-  const registration = logging.registerCallback({ minLevel: "DEBUG", maxQueued: 10_000 }, onRecord);
+  const registration = SzLogging.registerCallback({ minLevel: "DEBUG", maxQueued: 10_000 }, onRecord);
   // ...
   console.log(`dropped ${registration.getDropped()} records`);
   ```
@@ -116,7 +123,7 @@ Remove a registration with `unregister()` (idempotent) or by disposal:
 
 ```typescript
 {
-  using registration = logging.registerCallback("DEBUG", onRecord);
+  using registration = SzLogging.registerCallback("DEBUG", onRecord);
   // ...
 } // unregistered here
 ```
@@ -158,9 +165,12 @@ level) throw `SzBadInputError` naming the field and the value received.
   process exit.
 - A default callback has no handle. It stays until `setDefaultOutput` or another
   `setDefaultCallback` replaces it; native then releases the replaced callback.
-- `setDefaultLogLevel`, `setDefaultFormat` and `setDefaultCallback` mark logging as configured by
-  the application: from then on the environment's `verboseLogging` no longer changes the default
-  level or format at engine initialization.
+- **Environment initialization** sets the default output to `ERROR` and the `'LEGACY'` format,
+  unless the application configured logging first. `setDefaultLogLevel`, `setDefaultFormat` and
+  `setDefaultCallback` count as configuration (native keeps their settings from then on);
+  `setDefaultOutput` and the `register*` calls do not. There is no verbose flag on
+  `SzEnvironment`: to see more, call `SzLogging.setDefaultLogLevel(...)` (before
+  `new SzEnvironment(...)` to keep it through initialization).
 
 ## Levels and formats
 
@@ -185,7 +195,7 @@ OS thread (for the JS thread, the synchronous SDK calls it makes). `captureThrea
 collects them synchronously until `finish()`, which returns the records:
 
 ```typescript
-const capture = logging.captureThreadLogs("DEBUG");
+const capture = SzLogging.captureThreadLogs("DEBUG");
 engine.addRecord("CUSTOMERS", "1001", record);
 const records = capture.finish(); // this thread's records, no event-loop delivery
 ```

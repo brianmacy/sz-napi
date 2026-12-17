@@ -78,7 +78,7 @@ if (!isMainThread && parentPort) {
   const { SzEnvironment, SzFlags } = sdk;
 
   const settings: string = workerData.settings;
-  const env = new SzEnvironment("sz-worker", settings, false);
+  const env = new SzEnvironment("sz-worker", settings);
   const engine = env.getEngine();
 
   console.log("[worker] Environment initialized.");
@@ -180,7 +180,7 @@ if (isMainThread) {
   const { SzEnvironment } = await import("@senzing/sdk");
   const { addDataSource } = await import("@senzing/configtool");
 
-  const setupEnv = new SzEnvironment("worker-setup", settings, false);
+  const setupEnv = new SzEnvironment("worker-setup", settings);
   try {
     const configMgr = setupEnv.getConfigManager();
     let configJson = configMgr.createConfig();

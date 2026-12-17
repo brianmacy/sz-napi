@@ -61,7 +61,7 @@ describeIfRuntime('Native SDK adapters', () => {
     if (fs.existsSync(config.dbPath)) fs.unlinkSync(config.dbPath);
     execSync(`sqlite3 ${config.dbPath} < ${config.schemaPath}`);
 
-    env = new SzEnvironment('adapter-test', config.settings, false);
+    env = new SzEnvironment('adapter-test', config.settings);
 
     // Bootstrap data sources
     const rawCm = env.getConfigManager();

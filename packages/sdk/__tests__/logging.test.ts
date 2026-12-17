@@ -7,6 +7,9 @@
  * that need fresh native state, or that leave a registration in place for good, run in a child
  * process (`child`).
  *
+ * `SzLogging` is a static class: logging needs no environment, works before init and after
+ * destroy, and has no ordering rule with the environment or registrations.
+ *
  * Every logging call is allowed at any time on the v5 API. Log traffic comes from a real engine
  * lifecycle (`runEngine`: environment and session, engine, one record, destroy); its records name
  * the session (`record.session`, the module name passed to the environment), so each lifecycle's
@@ -28,7 +31,6 @@ const sdk = require('../sdk.js');
 
 const {
   SzEnvironment,
-  getLogging,
   SzLogging,
   SzLogRegistration,
   SzLogLevel,
@@ -71,11 +73,6 @@ const canRun = fs.existsSync(schemaPath);
 const describeIfRuntime = canRun ? describe : describe.skip;
 
 let lifecycles = 0;
-
-/** A logging interface: the module-level getter needs no environment. */
-function logging() {
-  return getLogging();
-}
 
 /**
  * Runs one full engine lifecycle and destroys it, so nothing logs afterwards. Returns the module
@@ -121,7 +118,7 @@ function sessionRecord(records: LogRecord[], name: string): LogRecord | undefine
 function emitError(marker: string): void {
   const blocker = path.join(scratch, 'not-a-directory');
   fs.writeFileSync(blocker, '');
-  expect(() => logging().setDefaultOutput({ type: 'FILE', path: path.join(blocker, `${marker}.log`) })).toThrow(
+  expect(() => SzLogging.setDefaultOutput({ type: 'FILE', path: path.join(blocker, `${marker}.log`) })).toThrow(
     SzBadInputError,
   );
 }
@@ -130,17 +127,17 @@ const sdkPath = path.join(__dirname, '..', 'sdk.js');
 
 /**
  * Runs `body` in a fresh Node.js process (fresh native logging state) and returns the JSON the
- * body prints on its last stdout line as `result`. The preamble defines `sdk`, `log` (default
+ * body prints on its last stdout line as `result`. The preamble defines `sdk`, `SzLogging` (default
  * output NULL), `settings`, `runEngine(name)` and `settle(count)`.
  */
 function child(body: string, nodeArgs: string[] = []) {
   const script = `
     const sdk = require(${JSON.stringify(sdkPath)});
     const settings = process.env.SZ_LOGGING_TEST_SETTINGS;
-    const log = sdk.getLogging();
-    log.setDefaultOutput({ type: 'NULL' });
-    function runEngine(name, verbose) {
-      const env = new sdk.SzEnvironment(name, settings, verbose);
+    const { SzLogging } = sdk;
+    SzLogging.setDefaultOutput({ type: 'NULL' });
+    function runEngine(name) {
+      const env = new sdk.SzEnvironment(name, settings);
       try {
         env.getEngine().addRecord('TEST', name, '{"NAME_FULL": "Robert Smith"}');
       } finally {
@@ -187,17 +184,15 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   });
 
   beforeEach(() => {
-    const log = logging();
-    log.setDefaultOutput({ type: 'NULL' });
-    log.setDefaultFormat('LEGACY');
-    log.setDefaultLogLevel('ERROR');
+    SzLogging.setDefaultOutput({ type: 'NULL' });
+    SzLogging.setDefaultFormat('LEGACY');
+    SzLogging.setDefaultLogLevel('ERROR');
   });
 
   afterAll(() => {
-    const log = logging();
-    log.setDefaultOutput({ type: 'STDERR' });
-    log.setDefaultFormat('LEGACY');
-    log.setDefaultLogLevel('ERROR');
+    SzLogging.setDefaultOutput({ type: 'STDERR' });
+    SzLogging.setDefaultFormat('LEGACY');
+    SzLogging.setDefaultLogLevel('ERROR');
     if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
     fs.rmSync(scratch, { recursive: true, force: true });
   });
@@ -216,92 +211,130 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     }
   });
 
-  // -- getLogging ---------------------------------------------------------------
+  // -- Static class, independent of the environment -----------------------------
 
-  test('getLogging works before init and after destroy, and shares native state', () => {
-    const env = new SzEnvironment('sz-logging-getter', settings);
-    const before = env.getLogging();
-    expect(before).toBeInstanceOf(SzLogging);
-    env.destroy();
-    const after = env.getLogging();
-    expect(after).toBeInstanceOf(SzLogging);
-
-    after.setDefaultLogLevel('CRITICAL');
-    expect(before.getEffectiveLogLevel()).toBe('CRITICAL');
-    before.setDefaultLogLevel('ERROR');
-    expect(after.getEffectiveLogLevel()).toBe('ERROR');
+  test('SzLogging is a static class: not constructible, no instance API', () => {
+    expect(() => new SzLogging()).toThrow(TypeError);
+    expect(typeof SzLogging.registerCallback).toBe('function');
+    expect(sdk.getLogging).toBeUndefined();
+    const env = new SzEnvironment('sz-logging-static', settings);
+    try {
+      expect(env.getLogging).toBeUndefined();
+    } finally {
+      env.destroy();
+    }
   });
 
-  test('module-level getLogging needs no environment and never blocks destroy()', () => {
-    const log = getLogging();
-    expect(log).toBeInstanceOf(SzLogging);
-    const env = new SzEnvironment('sz-logging-module', settings);
-    const fromEnv = env.getLogging();
-    env.getEngine();
-    env.destroy(); // `log` is no environment handle, so nothing else holds the singleton
+  test('logging needs no environment: works before init and after destroy, no ordering rule', async () => {
+    const records: LogRecord[] = [];
+    // Registered before the environment exists, unregistered after it is destroyed.
+    const before = SzLogging.registerCallback('TRACE', (r: LogRecord) => records.push(r));
+    const env = new SzEnvironment('sz-logging-no-env', settings);
+    env.getEngine().addRecord('TEST', 'NO_ENV', '{"NAME_FULL": "Robert Smith"}');
+    env.destroy(); // a live registration never blocks destroy()
     expect(env.isDestroyed()).toBe(true);
 
-    log.setDefaultLogLevel('CRITICAL');
-    expect(fromEnv.getEffectiveLogLevel()).toBe('CRITICAL');
-    fromEnv.setDefaultLogLevel('ERROR');
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    // After destroy every call still works, and a new registration still delivers.
+    SzLogging.setDefaultLogLevel('CRITICAL');
+    expect(SzLogging.getDefaultLogLevel()).toBe('CRITICAL');
+    const after: LogRecord[] = [];
+    const late = SzLogging.registerCallback('ERROR', (r: LogRecord) => after.push(r));
+    emitError('after-destroy');
+    await settle(records, after);
+    before.unregister();
+    late.unregister();
+    SzLogging.setDefaultLogLevel('ERROR');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
+    expect(sessionRecord(records, 'sz-logging-no-env')).toBeDefined();
+    expect(after.some((r) => r.message.includes('after-destroy'))).toBe(true);
+  });
+
+  test('logging with no environment at all in the process', () => {
+    const run = child(`
+      const records = [];
+      const registration = SzLogging.registerCallback('ERROR', (r) => records.push(r));
+      SzLogging.setDefaultFormat('JSONL');
+      SzLogging.setDefaultLogLevel('WARN');
+      const state = {
+        format: SzLogging.getDefaultFormat(),
+        level: SzLogging.getDefaultLogLevel(),
+        effective: SzLogging.getEffectiveLogLevel(),
+        output: SzLogging.getDefaultOutput().type,
+      };
+      try {
+        SzLogging.setDefaultOutput({ type: 'FILE', path: require('path').join(process.execPath, 'x', 'no-env.log') });
+      } catch (e) {
+        state.refused = e.constructor.name;
+      }
+      settle(() => records.length).then(() => {
+        registration.unregister();
+        state.records = records.filter((r) => r.message.includes('no-env.log')).length;
+        console.log(JSON.stringify(state));
+      });
+    `);
+    expect(run.status).toBe(0);
+    expect(run.result).toMatchObject({
+      format: 'JSONL',
+      level: 'WARN',
+      effective: 'WARN',
+      output: 'NULL',
+      refused: 'SzBadInputError',
+    });
+    expect(run.result.records).toBeGreaterThan(0);
   });
 
   // -- Levels ------------------------------------------------------------------
 
   test('setDefaultLogLevel / getEffectiveLogLevel: min over sinks, case-insensitive', () => {
-    const log = logging();
     for (const level of LEVELS) {
-      log.setDefaultLogLevel(level);
-      expect(log.getEffectiveLogLevel()).toBe(level);
+      SzLogging.setDefaultLogLevel(level);
+      expect(SzLogging.getEffectiveLogLevel()).toBe(level);
     }
-    log.setDefaultLogLevel('warning');
-    expect(log.getEffectiveLogLevel()).toBe('WARN');
-    log.setDefaultLogLevel(' info ');
-    expect(log.getEffectiveLogLevel()).toBe('INFO');
+    SzLogging.setDefaultLogLevel('warning');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('WARN');
+    SzLogging.setDefaultLogLevel(' info ');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('INFO');
 
-    log.setDefaultLogLevel(SzLogLevel.Error);
-    const debug = log.registerCallback(SzLogLevel.Debug, () => {});
-    expect(log.getEffectiveLogLevel()).toBe('DEBUG');
+    SzLogging.setDefaultLogLevel(SzLogLevel.Error);
+    const debug = SzLogging.registerCallback(SzLogLevel.Debug, () => {});
+    expect(SzLogging.getEffectiveLogLevel()).toBe('DEBUG');
     debug.unregister();
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
   });
 
   test('unknown levels and formats are SzBadInputError', () => {
-    const log = logging();
-    expect(() => log.setDefaultLogLevel('VERBOSE')).toThrow(SzBadInputError);
-    expect(() => log.setDefaultFormat('XML')).toThrow(SzBadInputError);
-    expect(() => log.registerCallback('VERBOSE', () => {})).toThrow(/unknown log level/);
-    expect(() => log.registerCallback({ minLevel: 'INFO', format: 'xml' }, () => {})).toThrow(
+    expect(() => SzLogging.setDefaultLogLevel('VERBOSE')).toThrow(SzBadInputError);
+    expect(() => SzLogging.setDefaultFormat('XML')).toThrow(SzBadInputError);
+    expect(() => SzLogging.registerCallback('VERBOSE', () => {})).toThrow(/unknown log level/);
+    expect(() => SzLogging.registerCallback({ minLevel: 'INFO', format: 'xml' }, () => {})).toThrow(
       SzBadInputError,
     );
-    expect(() => log.setDefaultCallback('LOUD', () => {})).toThrow(SzBadInputError);
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    expect(() => SzLogging.setDefaultCallback('LOUD', () => {})).toThrow(SzBadInputError);
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
   });
 
   test('wrong argument shapes are SzBadInputError naming the field, before anything is registered', () => {
-    const log = logging();
-    const registration = log.registerCallback('ERROR', () => {});
+    const registration = SzLogging.registerCallback('ERROR', () => {});
     const fn = () => {};
     const cases: [() => unknown, RegExp][] = [
-      [() => log.registerCallback({}, fn), /options\.minLevel must be a log level name \(string\), got undefined/],
-      [() => log.registerCallback('INFO', 42), /callback must be a function, got 42/],
-      [() => log.registerCallback(7, fn), /options must be a log level name or \{ minLevel, format\?, maxQueued\? \}, got 7/],
-      [() => log.registerCallback(null, fn), /options must be .*got null/],
-      [() => log.registerCallback(['INFO'], fn), /options must be/],
-      [() => log.registerCallback({ minLevel: 'INFO', format: 3 }, fn), /options\.format must be a log format name/],
-      [() => log.registerCallback({ minLevel: 'INFO', maxQueued: 0 }, fn), /options\.maxQueued must be an integer from 1 to 4294967295, got 0/],
-      [() => log.registerCallback({ minLevel: 'INFO', maxQueued: 1.5 }, fn), /options\.maxQueued/],
-      [() => log.registerCallback({ minLevel: 'INFO', maxQueued: '10' }, fn), /options\.maxQueued/],
-      [() => log.registerThreadLocalCallback('INFO', undefined), /callback must be a function/],
-      [() => log.setDefaultCallback('INFO', 'not a function'), /callback must be a function, got 'not a function'/],
-      [() => log.captureThreadLogs({ format: 'JSONL' }), /options\.minLevel/],
-      [() => log.setDefaultOutput('STDERR'), /output must be \{ type, path\?, append\? \}/],
-      [() => log.setDefaultOutput({ type: 1 }), /output\.type must be a string, got 1/],
-      [() => log.setDefaultOutput({ type: 'FILE', path: 5 }), /output\.path must be a string/],
-      [() => log.setDefaultOutput({ type: 'FILE', path: 'x.log', append: 'yes' }), /output\.append must be a boolean/],
-      [() => log.setDefaultLogLevel(3), /level must be a log level name \(string\), got 3/],
-      [() => log.setDefaultFormat(undefined), /format must be a log format name/],
+      [() => SzLogging.registerCallback({}, fn), /options\.minLevel must be a log level name \(string\), got undefined/],
+      [() => SzLogging.registerCallback('INFO', 42), /callback must be a function, got 42/],
+      [() => SzLogging.registerCallback(7, fn), /options must be a log level name or \{ minLevel, format\?, maxQueued\? \}, got 7/],
+      [() => SzLogging.registerCallback(null, fn), /options must be .*got null/],
+      [() => SzLogging.registerCallback(['INFO'], fn), /options must be/],
+      [() => SzLogging.registerCallback({ minLevel: 'INFO', format: 3 }, fn), /options\.format must be a log format name/],
+      [() => SzLogging.registerCallback({ minLevel: 'INFO', maxQueued: 0 }, fn), /options\.maxQueued must be an integer from 1 to 4294967295, got 0/],
+      [() => SzLogging.registerCallback({ minLevel: 'INFO', maxQueued: 1.5 }, fn), /options\.maxQueued/],
+      [() => SzLogging.registerCallback({ minLevel: 'INFO', maxQueued: '10' }, fn), /options\.maxQueued/],
+      [() => SzLogging.registerThreadLocalCallback('INFO', undefined), /callback must be a function/],
+      [() => SzLogging.setDefaultCallback('INFO', 'not a function'), /callback must be a function, got 'not a function'/],
+      [() => SzLogging.captureThreadLogs({ format: 'JSONL' }), /options\.minLevel/],
+      [() => SzLogging.setDefaultOutput('STDERR'), /output must be \{ type, path\?, append\? \}/],
+      [() => SzLogging.setDefaultOutput({ type: 1 }), /output\.type must be a string, got 1/],
+      [() => SzLogging.setDefaultOutput({ type: 'FILE', path: 5 }), /output\.path must be a string/],
+      [() => SzLogging.setDefaultOutput({ type: 'FILE', path: 'x.log', append: 'yes' }), /output\.append must be a boolean/],
+      [() => SzLogging.setDefaultLogLevel(3), /level must be a log level name \(string\), got 3/],
+      [() => SzLogging.setDefaultFormat(undefined), /format must be a log format name/],
       [() => registration.setLevel(null), /level must be a log level name/],
     ];
     try {
@@ -312,16 +345,15 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     } finally {
       registration.unregister();
     }
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
     expect(fs.existsSync('x.log')).toBe(false);
   });
 
   // -- Delivery ------------------------------------------------------------------
 
   test('registerCallback delivers engine records asynchronously as plain objects', async () => {
-    const log = logging();
     const records: LogRecord[] = [];
-    const registration = log.registerCallback('TRACE', (r: LogRecord) => records.push(r));
+    const registration = SzLogging.registerCallback('TRACE', (r: LogRecord) => records.push(r));
     expect(registration).toBeInstanceOf(SzLogRegistration);
 
     const name = runEngine();
@@ -348,35 +380,32 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   });
 
   test('unregister stops delivery and is idempotent', async () => {
-    const log = logging();
     const records: LogRecord[] = [];
-    const registration = log.registerCallback('TRACE', (r: LogRecord) => records.push(r));
+    const registration = SzLogging.registerCallback('TRACE', (r: LogRecord) => records.push(r));
     registration.unregister();
     registration.unregister();
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
     runEngine();
     await settle(records);
     expect(records).toHaveLength(0);
   });
 
   test('Symbol.dispose unregisters', async () => {
-    const log = logging();
     const records: LogRecord[] = [];
-    const registration = log.registerCallback('DEBUG', (r: LogRecord) => records.push(r));
-    expect(log.getEffectiveLogLevel()).toBe('DEBUG');
+    const registration = SzLogging.registerCallback('DEBUG', (r: LogRecord) => records.push(r));
+    expect(SzLogging.getEffectiveLogLevel()).toBe('DEBUG');
     registration[Symbol.dispose]();
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
     runEngine();
     await settle(records);
     expect(records).toHaveLength(0);
   });
 
   test('each registration receives exactly the records at or above its level', async () => {
-    const log = logging();
     const received: Record<string, LogRecord[]> = {};
     const registrations = LEVELS.map((level) => {
       received[level] = [];
-      return log.registerCallback(level, (r: LogRecord) => received[level].push(r));
+      return SzLogging.registerCallback(level, (r: LogRecord) => received[level].push(r));
     });
     runEngine();
     registrations.forEach((r) => r.unregister());
@@ -392,23 +421,22 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   });
 
   test('registered callbacks get the message in their format (default BARE)', async () => {
-    const log = logging();
     const received: Record<string, string[]> = { level: [], object: [] };
     const registrations = [
-      log.registerCallback('TRACE', (r: LogRecord) => received.level.push(r.message)),
-      log.registerCallback({ minLevel: 'trace' }, (r: LogRecord) => received.object.push(r.message)),
+      SzLogging.registerCallback('TRACE', (r: LogRecord) => received.level.push(r.message)),
+      SzLogging.registerCallback({ minLevel: 'trace' }, (r: LogRecord) => received.object.push(r.message)),
     ];
     for (const format of FORMATS) {
       received[format] = [];
       registrations.push(
-        log.registerCallback({ minLevel: 'TRACE', format }, (r: LogRecord) =>
+        SzLogging.registerCallback({ minLevel: 'TRACE', format }, (r: LogRecord) =>
           received[format].push(r.message),
         ),
       );
     }
     received.json = [];
     registrations.push(
-      log.registerCallback({ minLevel: 'TRACE', format: 'json' }, (r: LogRecord) =>
+      SzLogging.registerCallback({ minLevel: 'TRACE', format: 'json' }, (r: LogRecord) =>
         received.json.push(r.message),
       ),
     );
@@ -435,9 +463,8 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
 
   test('records logged on other OS threads are delivered on the registering JS thread', async () => {
     const WORKERS = 4;
-    const log = logging();
     const records: LogRecord[] = [];
-    const registration = log.registerCallback('TRACE', (r: LogRecord) => records.push(r));
+    const registration = SzLogging.registerCallback('TRACE', (r: LogRecord) => records.push(r));
 
     // Each worker thread runs engine calls on its own OS thread against the process-wide
     // environment singleton, then exits (releasing its handles) before the main thread destroys.
@@ -474,28 +501,26 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   // -- Registration handle ---------------------------------------------------
 
   test('leak keeps the callback registered; the handle is then released', async () => {
-    const log = logging();
     const records: LogRecord[] = [];
     // CRITICAL: a leaked registration lowers the effective level for the rest of the process.
-    const registration = log.registerCallback('CRITICAL', (r: LogRecord) => records.push(r));
+    const registration = SzLogging.registerCallback('CRITICAL', (r: LogRecord) => records.push(r));
     registration.leak();
     registration.unregister(); // no-op: already released
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
     expect(registration.getDropped()).toBe(0);
     expect(() => registration.getLevel()).toThrow(SzBadInputError);
     expect(() => registration.setLevel('INFO')).toThrow(/already unregistered or leaked/);
   });
 
   test('setLevel / getLevel change and read a registration\'s level', () => {
-    const log = logging();
-    const registration = log.registerCallback('ERROR', () => {});
+    const registration = SzLogging.registerCallback('ERROR', () => {});
     try {
       expect(registration.getLevel()).toBe('ERROR');
       registration.setLevel('trace');
       expect(registration.getLevel()).toBe('TRACE');
-      expect(log.getEffectiveLogLevel()).toBe('TRACE');
+      expect(SzLogging.getEffectiveLogLevel()).toBe('TRACE');
       registration.setLevel(SzLogLevel.Critical);
-      expect(log.getEffectiveLogLevel()).toBe('ERROR');
+      expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
       expect(() => registration.setLevel('LOUD')).toThrow(SzBadInputError);
     } finally {
       registration.unregister();
@@ -507,33 +532,31 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   // -- Default getters and thread-local delivery ---------------------------------
 
   test('default getters read back the setters', () => {
-    const log = logging();
-    expect(log.getDefaultOutput()).toEqual({ type: 'NULL' });
-    expect(log.getDefaultFormat()).toBe('LEGACY');
-    expect(log.getDefaultLogLevel()).toBe('ERROR');
+    expect(SzLogging.getDefaultOutput()).toEqual({ type: 'NULL' });
+    expect(SzLogging.getDefaultFormat()).toBe('LEGACY');
+    expect(SzLogging.getDefaultLogLevel()).toBe('ERROR');
 
     const file = path.join(scratch, 'getters.log');
-    log.setDefaultOutput({ type: 'FILE', path: file, append: true });
-    log.setDefaultFormat('jsonl');
-    log.setDefaultLogLevel('warning');
-    expect(log.getDefaultOutput()).toEqual({ type: 'FILE', path: file, append: true });
-    expect(log.getDefaultFormat()).toBe('JSONL');
-    expect(log.getDefaultLogLevel()).toBe('WARN');
+    SzLogging.setDefaultOutput({ type: 'FILE', path: file, append: true });
+    SzLogging.setDefaultFormat('jsonl');
+    SzLogging.setDefaultLogLevel('warning');
+    expect(SzLogging.getDefaultOutput()).toEqual({ type: 'FILE', path: file, append: true });
+    expect(SzLogging.getDefaultFormat()).toBe('JSONL');
+    expect(SzLogging.getDefaultLogLevel()).toBe('WARN');
 
-    log.setDefaultCallback('ERROR', () => {});
-    expect(log.getDefaultOutput()).toEqual({ type: 'CALLBACK' });
-    log.setDefaultOutput({ type: 'NULL' });
-    expect(log.getDefaultOutput()).toEqual({ type: 'NULL' });
+    SzLogging.setDefaultCallback('ERROR', () => {});
+    expect(SzLogging.getDefaultOutput()).toEqual({ type: 'CALLBACK' });
+    SzLogging.setDefaultOutput({ type: 'NULL' });
+    expect(SzLogging.getDefaultOutput()).toEqual({ type: 'NULL' });
   });
 
   test('thread-local registration and capture receive this thread\'s records', async () => {
-    const log = logging();
     const local: LogRecord[] = [];
-    const registration = log.registerThreadLocalCallback({ minLevel: 'ERROR', format: 'BARE' }, (r: LogRecord) =>
+    const registration = SzLogging.registerThreadLocalCallback({ minLevel: 'ERROR', format: 'BARE' }, (r: LogRecord) =>
       local.push(r),
     );
-    const capture = log.captureThreadLogs('TRACE');
-    expect(log.getEffectiveLogLevel()).toBe('TRACE');
+    const capture = SzLogging.captureThreadLogs('TRACE');
+    expect(SzLogging.getEffectiveLogLevel()).toBe('TRACE');
     emitError('thread-local-marker');
     const captured: LogRecord[] = capture.finish();
     expect(capture.finish()).toEqual([]);
@@ -546,51 +569,47 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(captured[0].session).toBeUndefined(); // a process-level message
     expect(typeof captured[0].timestampNs).toBe('bigint');
     expect(local.map((r) => r.message)).toEqual(captured.map((r) => r.message));
-    expect(() => log.captureThreadLogs('LOUD')).toThrow(SzBadInputError);
-    expect(log.getEffectiveLogLevel()).toBe('ERROR');
+    expect(() => SzLogging.captureThreadLogs('LOUD')).toThrow(SzBadInputError);
+    expect(SzLogging.getEffectiveLogLevel()).toBe('ERROR');
   });
 
   // -- Default output ------------------------------------------------------------
 
   test('setDefaultOutput argument errors', () => {
-    const log = logging();
-    expect(() => log.setDefaultOutput({ type: 'CALLBACK' })).toThrow(SzBadInputError);
-    expect(() => log.setDefaultOutput({ type: 'FILE' })).toThrow(/needs a path/);
-    expect(() => log.setDefaultOutput({ type: 'FILE', path: '' })).toThrow(/empty/);
-    expect(() => log.setDefaultOutput({ type: 'SYSLOG' })).toThrow(/unknown log output type/);
+    expect(() => SzLogging.setDefaultOutput({ type: 'CALLBACK' })).toThrow(SzBadInputError);
+    expect(() => SzLogging.setDefaultOutput({ type: 'FILE' })).toThrow(/needs a path/);
+    expect(() => SzLogging.setDefaultOutput({ type: 'FILE', path: '' })).toThrow(/empty/);
+    expect(() => SzLogging.setDefaultOutput({ type: 'SYSLOG' })).toThrow(/unknown log output type/);
   });
 
   test('append: true keeps the existing content of a FILE output', () => {
-    const log = logging();
     const appendPath = path.join(scratch, 'append.log');
     fs.writeFileSync(appendPath, 'KEEP\n');
-    log.setDefaultOutput({ type: 'FILE', path: appendPath, append: true });
+    SzLogging.setDefaultOutput({ type: 'FILE', path: appendPath, append: true });
     emitError('append-marker'); // logged to the kept (append) output
-    log.setDefaultOutput({ type: 'NULL' });
+    SzLogging.setDefaultOutput({ type: 'NULL' });
     const text = fs.readFileSync(appendPath, 'utf8');
     expect(text.startsWith('KEEP\n')).toBe(true);
     expect(text).toContain('append-marker');
   });
 
   test('every settable output kind is accepted, case-insensitively', () => {
-    const log = logging();
     for (const type of ['STDERR', 'stdout', 'Null', 'NULL']) {
-      log.setDefaultOutput({ type });
+      SzLogging.setDefaultOutput({ type });
     }
     for (const format of [...FORMATS, 'json', 'bare']) {
-      log.setDefaultFormat(format);
+      SzLogging.setDefaultFormat(format);
     }
-    log.setDefaultOutput({ type: 'NULL' });
+    SzLogging.setDefaultOutput({ type: 'NULL' });
   });
 
   test('an unopenable file is SzBadInputError naming the path', () => {
-    const log = logging();
     const blocker = path.join(scratch, 'not-a-directory');
     fs.writeFileSync(blocker, '');
     const target = path.join(blocker, 'rejected.log');
     let error: any;
     try {
-      log.setDefaultOutput({ type: 'FILE', path: target });
+      SzLogging.setDefaultOutput({ type: 'FILE', path: target });
     } catch (e) {
       error = e;
     }
@@ -599,18 +618,17 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   });
 
   test('a FILE output creates parent directories, truncates, and receives engine messages', () => {
-    const log = logging();
     const file = path.join(scratch, 'missing', 'nested', 'sz.log');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'PREEXISTING\n');
     fs.rmSync(path.join(scratch, 'missing'), { recursive: true });
 
-    log.setDefaultOutput({ type: 'FILE', path: file });
+    SzLogging.setDefaultOutput({ type: 'FILE', path: file });
     expect(fs.existsSync(file)).toBe(true);
     fs.writeFileSync(file, 'PREEXISTING\n');
-    log.setDefaultOutput({ type: 'FILE', path: file }); // native truncates when it opens
-    log.setDefaultLogLevel('DEBUG');
-    expect(log.getDefaultFormat()).toBe('LEGACY'); // setDefaultOutput keeps the format
+    SzLogging.setDefaultOutput({ type: 'FILE', path: file }); // native truncates when it opens
+    SzLogging.setDefaultLogLevel('DEBUG');
+    expect(SzLogging.getDefaultFormat()).toBe('LEGACY'); // setDefaultOutput keeps the format
     runEngine(); // its destroy() flushes the file
 
     const text = fs.readFileSync(file, 'utf8');
@@ -619,13 +637,12 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   });
 
   test('the default output writes JSONL when the format is set after the output', () => {
-    const log = logging();
     const file = path.join(scratch, 'default.jsonl');
-    log.setDefaultOutput({ type: 'FILE', path: file });
-    log.setDefaultFormat(SzLogFormat.Jsonl);
-    log.setDefaultLogLevel(SzLogLevel.Trace);
+    SzLogging.setDefaultOutput({ type: 'FILE', path: file });
+    SzLogging.setDefaultFormat(SzLogFormat.Jsonl);
+    SzLogging.setDefaultLogLevel(SzLogLevel.Trace);
     const name = runEngine();
-    log.setDefaultOutput({ type: 'NULL' });
+    SzLogging.setDefaultOutput({ type: 'NULL' });
 
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const json = lines.find((l) => l.session === name);
@@ -638,10 +655,9 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   // -- Default callback --------------------------------------------------------
 
   test('setDefaultCallback delivers at its level and is replaced by setDefaultOutput', async () => {
-    const log = logging();
     const first: LogRecord[] = [];
-    log.setDefaultCallback({ minLevel: 'WARN', format: 'BARE' }, (r: LogRecord) => first.push(r));
-    expect(log.getEffectiveLogLevel()).toBe('WARN');
+    SzLogging.setDefaultCallback({ minLevel: 'WARN', format: 'BARE' }, (r: LogRecord) => first.push(r));
+    expect(SzLogging.getEffectiveLogLevel()).toBe('WARN');
     runEngine();
     await settle(first);
     expect(first.length).toBeGreaterThan(0);
@@ -651,20 +667,19 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     }
 
     const count = first.length;
-    log.setDefaultOutput({ type: 'NULL' });
+    SzLogging.setDefaultOutput({ type: 'NULL' });
     runEngine();
     await settle(first);
     expect(first).toHaveLength(count);
   });
 
   test('a replaced default callback is no longer called', async () => {
-    const log = logging();
     const first: LogRecord[] = [];
     const second: LogRecord[] = [];
-    log.setDefaultCallback('TRACE', (r: LogRecord) => first.push(r));
-    log.setDefaultCallback('TRACE', (r: LogRecord) => second.push(r));
+    SzLogging.setDefaultCallback('TRACE', (r: LogRecord) => first.push(r));
+    SzLogging.setDefaultCallback('TRACE', (r: LogRecord) => second.push(r));
     const name = runEngine();
-    log.setDefaultOutput({ type: 'NULL' });
+    SzLogging.setDefaultOutput({ type: 'NULL' });
     await settle(first, second);
     expect(first).toHaveLength(0);
     expect(sessionRecord(second, name)).toBeDefined();
@@ -675,10 +690,10 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   test('registrations and default callbacks do not keep the process alive', () => {
     const script = `
       const sdk = require(${JSON.stringify(path.join(__dirname, '..', 'sdk.js'))});
-      const logging = sdk.getLogging();
-      logging.setDefaultOutput({ type: 'NULL' });
-      logging.registerCallback('TRACE', () => {});
-      logging.setDefaultCallback('ERROR', () => {});
+      const { SzLogging } = sdk;
+      SzLogging.setDefaultOutput({ type: 'NULL' });
+      SzLogging.registerCallback('TRACE', () => {});
+      SzLogging.setDefaultCallback('ERROR', () => {});
       console.log('registered');
     `;
     const result = spawnSync(process.execPath, ['-e', script], {
@@ -695,7 +710,7 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   test('process exit with a live, undestroyed engine and a live registration is clean', () => {
     for (const exit of ['', 'process.exit(0);']) {
       const run = child(`
-        log.registerCallback('TRACE', () => {});
+        SzLogging.registerCallback('TRACE', () => {});
         const env = new sdk.SzEnvironment('sz-logging-live-exit', settings);
         env.getEngine().addRecord('TEST', 'LIVE_EXIT', '{"NAME_FULL": "Robert Smith"}');
         console.log(JSON.stringify({ done: true }));
@@ -711,11 +726,10 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   // -- Queue cap -----------------------------------------------------------------
 
   test('maxQueued caps undelivered records, drops and counts the rest, and frees slots on delivery', async () => {
-    const log = logging();
     const all: LogRecord[] = [];
     const capped: LogRecord[] = [];
-    const unbounded = log.registerCallback('TRACE', (r: LogRecord) => all.push(r));
-    const registration = log.registerCallback({ minLevel: 'TRACE', maxQueued: 5 }, (r: LogRecord) =>
+    const unbounded = SzLogging.registerCallback('TRACE', (r: LogRecord) => all.push(r));
+    const registration = SzLogging.registerCallback({ minLevel: 'TRACE', maxQueued: 5 }, (r: LogRecord) =>
       capped.push(r),
     );
     expect(unbounded.getDropped()).toBe(0);
@@ -743,20 +757,19 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   // -- Re-entrancy ---------------------------------------------------------------
 
   test('a callback may unregister itself and call SzLogging; queued records are still delivered', async () => {
-    const log = logging();
     const records: LogRecord[] = [];
     const inside: string[] = [];
     let nested: any;
-    const registration = log.registerCallback('TRACE', (r: LogRecord) => {
+    const registration = SzLogging.registerCallback('TRACE', (r: LogRecord) => {
       records.push(r);
       if (records.length === 1) {
         // Runs on the event loop after runEngine() returned, not on native's logging stack.
         registration.unregister();
-        nested = log.registerCallback('DEBUG', () => {});
-        inside.push(log.getEffectiveLogLevel());
+        nested = SzLogging.registerCallback('DEBUG', () => {});
+        inside.push(SzLogging.getEffectiveLogLevel());
         nested.unregister();
-        log.setDefaultLogLevel('ERROR');
-        inside.push(log.getEffectiveLogLevel());
+        SzLogging.setDefaultLogLevel('ERROR');
+        inside.push(SzLogging.getEffectiveLogLevel());
       }
     });
     const name = runEngine();
@@ -775,11 +788,10 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
   // -- Default callback format ---------------------------------------------------
 
   test('setDefaultCallback with format JSONL delivers JSON lines', async () => {
-    const log = logging();
     const records: LogRecord[] = [];
-    log.setDefaultCallback({ minLevel: 'TRACE', format: 'JSONL' }, (r: LogRecord) => records.push(r));
+    SzLogging.setDefaultCallback({ minLevel: 'TRACE', format: 'JSONL' }, (r: LogRecord) => records.push(r));
     const name = runEngine();
-    log.setDefaultOutput({ type: 'NULL' });
+    SzLogging.setDefaultOutput({ type: 'NULL' });
     await settle(records);
 
     const record = sessionRecord(records, name);
@@ -791,14 +803,14 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(typeof json.timestamp).toBe('string');
   });
 
-  // -- Child processes: uncaught exceptions, workers, GC, verboseLogging ----------
+  // -- Child processes: uncaught exceptions, workers, GC, init default output ----
 
   test('a throwing callback is an uncaughtException and delivery continues', () => {
     const run = child(`
       let calls = 0;
       const errors = [];
       process.on('uncaughtException', (e) => errors.push(e.message));
-      const registration = log.registerCallback('TRACE', () => {
+      const registration = SzLogging.registerCallback('TRACE', () => {
         calls += 1;
         if (calls === 1) throw new Error('callback failed');
       });
@@ -817,13 +829,13 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     const run = child(`
       const { Worker } = require('worker_threads');
       const worker = new Worker(
-        "require(require('worker_threads').workerData).getLogging().registerCallback('TRACE', () => {});",
+        "require(require('worker_threads').workerData).SzLogging.registerCallback('TRACE', () => {});",
         { eval: true, workerData: ${JSON.stringify(sdkPath)} },
       );
       worker.on('exit', (code) => {
-        const pinned = log.getEffectiveLogLevel();
+        const pinned = SzLogging.getEffectiveLogLevel();
         const records = [];
-        const registration = log.registerCallback('INFO', (r) => records.push(r));
+        const registration = SzLogging.registerCallback('INFO', (r) => records.push(r));
         runEngine('sz-logging-worker-gone'); // records also reach the dead worker's registration
         registration.unregister();
         settle(() => records.length).then(() => {
@@ -843,16 +855,16 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
       const warnings = [];
       process.on('warning', (w) => warnings.push({ code: w.code, message: w.message }));
       const records = [];
-      (() => { log.registerCallback('trace', (r) => records.push(r)); })();
-      (() => { log.registerCallback('DEBUG', () => {}).unregister(); })();
-      (() => { log.registerCallback({ minLevel: 'CRITICAL' }, () => {}).leak(); })();
+      (() => { SzLogging.registerCallback('trace', (r) => records.push(r)); })();
+      (() => { SzLogging.registerCallback('DEBUG', () => {}).unregister(); })();
+      (() => { SzLogging.registerCallback({ minLevel: 'CRITICAL' }, () => {}).leak(); })();
       (async () => {
         for (let i = 0; i < 20 && warnings.length === 0; i += 1) {
           global.gc();
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
-        const effective = log.getEffectiveLogLevel();
+        const effective = SzLogging.getEffectiveLogLevel();
         runEngine('sz-logging-gc');
         await settle(() => records.length);
         console.log(JSON.stringify({ warnings, effective, records: records.length }));
@@ -868,20 +880,26 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(run.result.records).toBeGreaterThan(0); // and still delivering
   });
 
-  test('verboseLogging raises the default level only until the application configures logging', () => {
-    const levelAfterVerboseInit = (configure: string) => {
+  test('environment init sets ERROR / LEGACY unless the application configured logging first', () => {
+    const afterInit = (configure: string) => {
       const run = child(`
         ${configure}
-        runEngine('sz-logging-verbose', true);
-        console.log(JSON.stringify({ level: log.getEffectiveLogLevel() }));
+        runEngine('sz-logging-init-default');
+        console.log(JSON.stringify({
+          level: SzLogging.getDefaultLogLevel(),
+          format: SzLogging.getDefaultFormat(),
+        }));
       `);
       expect(run.status).toBe(0);
-      return run.result.level;
+      return run.result;
     };
-    const verbose = levelAfterVerboseInit('');
-    expect(LEVELS.indexOf(verbose)).toBeLessThan(LEVELS.indexOf('ERROR'));
-    expect(levelAfterVerboseInit("log.setDefaultLogLevel('ERROR');")).toBe('ERROR');
-    expect(levelAfterVerboseInit("log.setDefaultFormat('LEGACY');")).toBe('ERROR');
-    expect(levelAfterVerboseInit("log.setDefaultCallback('ERROR', () => {});")).toBe('ERROR');
+    // setDefaultOutput (in the preamble) and register* do not count as configuration.
+    expect(afterInit("SzLogging.registerCallback('DEBUG', () => {}).leak();")).toEqual({
+      level: 'ERROR',
+      format: 'LEGACY',
+    });
+    expect(afterInit("SzLogging.setDefaultLogLevel('DEBUG');")).toMatchObject({ level: 'DEBUG' });
+    expect(afterInit("SzLogging.setDefaultFormat('JSONL');")).toMatchObject({ format: 'JSONL' });
+    expect(afterInit("SzLogging.setDefaultCallback('INFO', () => {});")).toMatchObject({ level: 'INFO' });
   }, 60000); // four sequential child processes, each a full environment and session init
 });
