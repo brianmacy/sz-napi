@@ -15,5 +15,8 @@
     "electron": "^44",
     "typescript": "^5",
     "@electron/rebuild": "^4"
+  },
+  "overrides": {
+    "node-gyp": "^13.2.0"
   }
 }
