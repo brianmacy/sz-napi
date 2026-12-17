@@ -1,7 +1,7 @@
 'use strict';
 
 const native = require('./index.js');
-const { wrapClass, wrapFunction } = require('./js/wrapper');
+const { wrapClass } = require('./js/wrapper');
 const errors = require('./js/errors');
 const adapters = require('./js/adapter');
 const { installLogging } = require('./js/logging');
@@ -16,7 +16,6 @@ wrapClass(native.SzEnvironment, [
   'getConfigManager',
   'getDiagnostic',
   'getProduct',
-  'getLogging',
 ]);
 
 wrapClass(native.SzEngine, [
@@ -74,20 +73,6 @@ wrapClass(native.SzProduct, [
   'getVersion',
 ]);
 
-wrapClass(native.SzLogging, [
-  'registerCallback',
-  'registerThreadLocalCallback',
-  'captureThreadLogs',
-  'setDefaultCallback',
-  'setDefaultOutput',
-  'getDefaultOutput',
-  'setDefaultFormat',
-  'getDefaultFormat',
-  'setDefaultLogLevel',
-  'getDefaultLogLevel',
-  'getEffectiveLogLevel',
-]);
-
 wrapClass(native.SzLogRegistration, [
   'unregister',
   'leak',
@@ -98,8 +83,10 @@ wrapClass(native.SzLogRegistration, [
 
 wrapClass(native.SzLogCapture, ['finish']);
 
-// Argument validation, the collected-registration warning and `Symbol.dispose`.
-installLogging(native);
+// The static SzLogging class (argument validation and error mapping over the native statics),
+// the collected-registration warning and `Symbol.dispose`. Logging is process-global native
+// state, independent of every SzEnvironment: no instance to create, keep alive or destroy.
+const SzLogging = installLogging(native);
 
 // Frozen log constants built from the native lists (sz-rust-sdk is the single source):
 // `SzLogLevel.Warn === 'WARN'`, `SzLogLevel.ALL` most verbose first.
@@ -181,12 +168,11 @@ module.exports = {
   SzConfigManager: native.SzConfigManager,
   SzDiagnostic: native.SzDiagnostic,
   SzProduct: native.SzProduct,
-  SzLogging: native.SzLogging,
+  SzLogging,
   SzLogRegistration: native.SzLogRegistration,
   SzLogCapture: native.SzLogCapture,
 
-  // Logging: the interface without an environment, and the constants
-  getLogging: wrapFunction(native.getLogging),
+  // Logging constants
   SzLogLevel,
   SzLogFormat,
 
