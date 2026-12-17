@@ -144,7 +144,7 @@ async function bootstrapDatabase(): Promise<void> {
   const configtool = (configtoolModule as any).default ?? configtoolModule;
   const { addDataSource } = configtool;
 
-  const setupEnv = new SzEnvironment("electron-setup", settings, false);
+  const setupEnv = new SzEnvironment("electron-setup", settings);
   try {
     const configMgr = setupEnv.getConfigManager();
     let configJson = configMgr.createConfig();

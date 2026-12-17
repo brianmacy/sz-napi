@@ -18,7 +18,7 @@ export type SenzingDiagnosticAPI = SzDiagnostic;
 
 /** Lifecycle methods are Electron-specific (initialize with settings vs constructor). */
 export interface SenzingLifecycleAPI {
-  initialize(settings: string, opts?: { moduleName?: string; verbose?: boolean }): Promise<void>;
+  initialize(settings: string, opts?: { moduleName?: string }): Promise<void>;
   destroy(): Promise<void>;
   reinitialize(configId: number): Promise<void>;
   getActiveConfigId(): Promise<number>;
@@ -31,7 +31,7 @@ export interface SenzingAPI {
   diagnostic: SenzingDiagnosticAPI;
   lifecycle: SenzingLifecycleAPI;
   flags: Readonly<Record<string, bigint>>;
-  initialize(settings: string, opts?: { moduleName?: string; verbose?: boolean }): Promise<void>;
+  initialize(settings: string, opts?: { moduleName?: string }): Promise<void>;
   destroy(): Promise<void>;
 }
 

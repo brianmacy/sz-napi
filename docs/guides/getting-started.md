@@ -110,7 +110,6 @@ import { SzEnvironment, SzFlags } from "@senzing/sdk";
 const env = new SzEnvironment(
   "my-app", // module name — shows up in logs
   settings, // JSON string from step 3
-  false, // verbose logging (optional, defaults to false)
 );
 ```
 
@@ -124,6 +123,11 @@ all run on that one session, named after the module name.
 The environment and its session are process-wide: a second
 `new SzEnvironment(...)` in the same process (a worker thread, say) with the
 same settings shares them.
+
+There is no verbose flag: the environment uses whatever logging is
+configured. To see more than errors, raise the level with the static
+`SzLogging` (see the [Logging guide](logging.md)), for example
+`SzLogging.setDefaultLogLevel("INFO")` before `new SzEnvironment(...)`.
 
 Always wrap usage in a `try/finally` block so `env.destroy()` is called even
 if an error is thrown.

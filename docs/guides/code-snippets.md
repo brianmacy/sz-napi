@@ -127,7 +127,7 @@ Native Senzing logging.
 
 | Snippet                                                                                                  | Description                                                    | Key APIs                                                    |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------- |
-| [log-callback](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/logging/log-callback/) | Receive log records in a callback; register before init, unregister after destroy | `getLogging()`, `registerCallback()`, `setDefaultOutput()` |
+| [log-callback](https://github.com/brianmacy/sz-napi/tree/main/code-snippets/logging/log-callback/) | Receive log records in a callback; register before init, unregister after destroy | `SzLogging.registerCallback()`, `SzLogging.setDefaultOutput()` |
 
 ### ConfigTool (No Runtime Required)
 

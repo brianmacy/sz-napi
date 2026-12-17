@@ -58,7 +58,7 @@ export function initSnippetEnvironment(
   execSync(`sqlite3 "${dbPath}" < "${schemaFile}"`);
 
   // Initialize environment
-  const env = new SzEnvironment(name, settings, false);
+  const env = new SzEnvironment(name, settings);
 
   // Register data sources if requested
   if (dataSources && dataSources.length > 0) {

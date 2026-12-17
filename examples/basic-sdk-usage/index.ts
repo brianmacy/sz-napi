@@ -54,7 +54,7 @@ if (existsSync(dbPath)) unlinkSync(dbPath);
 execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
 // -- Initialize the environment -----------------------------------------------
-const env = new SzEnvironment("basic-example", settings, false);
+const env = new SzEnvironment("basic-example", settings);
 
 try {
   // -- Bootstrap data sources -------------------------------------------------

@@ -5,13 +5,19 @@ export {
   SzProduct,
   FlagEntry,
   RecordKey,
-  SzLogging,
   SzLogRegistration,
   SzLogCapture,
   SzLogRecord,
   SzLogCallbackOptions,
   SzLogOutput,
-  getLogging,
+} from './index';
+
+import type {
+  SzLogRecord,
+  SzLogCallbackOptions,
+  SzLogOutput,
+  SzLogRegistration,
+  SzLogCapture,
 } from './index';
 
 export { SzEngine } from './index';
@@ -106,6 +112,196 @@ export declare class SzExportIterator {
   [Symbol.iterator](): Iterator<string>;
 }
 
+/**
+ * Senzing native logging (the Senzing v5 libSzLogging API): a static class.
+ *
+ * Logging is process-global native state with one implementation, independent of every
+ * `SzEnvironment`: every method is static (`SzLogging.setDefaultLogLevel("INFO")`) and there is no
+ * logging object to create, keep alive or destroy. It works before `new SzEnvironment(...)` and
+ * after `destroy()`; the environment uses whatever logging is configured. The only lifetimes are
+ * the environment's and each `SzLogRegistration`'s, and neither has to outlive the other.
+ *
+ * All state lives in native: each method is one native call, each registration its own native
+ * registration. Every method may be called at any time, from any thread, including while
+ * engine threads log.
+ *
+ * @example Register before the environment starts
+ * ```typescript
+ * import { SzEnvironment, SzLogging } from "@senzing/sdk";
+ *
+ * const registration = SzLogging.registerCallback("INFO", (record) => {
+ *   console.log(`[${record.level}] ${record.session ?? "-"}: ${record.message}`);
+ * });
+ * const env = new SzEnvironment("myApp", settings); // opening the session reaches the callback
+ * // ... use the engine ...
+ * env.destroy();
+ * registration.unregister(); // before or after destroy(): no ordering rule
+ * ```
+ *
+ * **Delivery:** native calls a callback on the thread that logs (often an engine thread). The
+ * SDK queues the record without blocking that thread and the JS callback runs later,
+ * asynchronously, on the JS thread that registered it, so a record logged during a synchronous
+ * engine call arrives after that call returns. The queue is unbounded unless the callback's
+ * options set `maxQueued` (records over the cap are dropped and counted, see
+ * `SzLogRegistration.getDropped`). For `TRACE` during bulk loads prefer a `'FILE'` default
+ * output to a JS callback. An exception thrown by a callback is reported as an uncaught
+ * exception (`process.on('uncaughtException')`), and delivery continues.
+ *
+ * **Re-entrancy:** a JS callback runs on the event loop, not on native's logging stack, so
+ * unlike in Rust it may unregister its own registration, call `registerCallback`, the
+ * `setDefault*` methods or the engine. Records already queued when a registration is
+ * unregistered (even from inside its own callback) are still delivered.
+ *
+ * **Worker threads:** a registration delivers to the worker that made it. Unregister it before
+ * the worker exits: once the worker's JS environment is gone the registration can no longer be
+ * removed, stays registered for the rest of the process (records for it are skipped) and keeps
+ * the effective level at or below its `minLevel`.
+ *
+ * **Process lifetime:** registrations and default callbacks never keep the Node.js process
+ * alive; records still queued when the process exits are discarded.
+ */
+export declare class SzLogging {
+  /** Not constructible: `SzLogging` is a static class (`new SzLogging()` throws `TypeError`). */
+  private constructor();
+
+  /**
+   * Registers a callback for log records from every thread. Each record names the session it
+   * was logged for (`record.session`, the environment's module name) or none for a
+   * process-level message.
+   *
+   * `options` is a level (`"INFO"`) or `{ minLevel, format?, maxQueued? }`; the format
+   * defaults to `'BARE'` (the record already carries level and module) and the queue is
+   * unbounded unless `maxQueued` is set. While the registration lives, native lowers the
+   * effective level to `minLevel` if needed.
+   *
+   * The registration is removed by `unregister()` or by disposal (`using registration = ...`).
+   * Garbage collection never unregisters (a registration's lifetime is explicit): a
+   * registration dropped without `unregister()` stays registered for the rest of the process,
+   * and the SDK emits a process warning (code `SZ_LOG_REGISTRATION_COLLECTED`) when it is
+   * collected. Call `leak()` to keep a registration on purpose without the warning.
+   *
+   * @example
+   * ```typescript
+   * SzLogging.setDefaultOutput({ type: "NULL" }); // the callback is the only sink
+   * const registration = SzLogging.registerCallback(
+   *   { minLevel: "WARN", format: "JSONL" },
+   *   (record) => console.log(record.message),
+   * );
+   * ```
+   *
+   * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape (the
+   * message names the field)
+   * @throws {SzUnrecoverableError} native refused the registration (process exit in progress)
+   * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/logging/log-callback | log-callback snippet}
+   */
+  static registerCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistration;
+
+  /**
+   * Registers a callback for records logged on the calling OS thread only (the JS thread
+   * that registers it, for the synchronous SDK calls it makes).
+   *
+   * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape
+   */
+  static registerThreadLocalCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistration;
+
+  /**
+   * Captures the records logged on the calling thread until `finish()`, synchronously (no
+   * event-loop delivery).
+   *
+   * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape
+   */
+  static captureThreadLogs(options: SzLogLevel | SzLogCallbackOptions): SzLogCapture;
+
+  /**
+   * Makes `callback` the default output, at `minLevel` and in `format` (default `'BARE'`).
+   *
+   * There is no handle: the callback stays until `setDefaultOutput` or another
+   * `setDefaultCallback` replaces it (native then releases the replaced callback).
+   * `setDefaultLogLevel` changes its level later.
+   * `maxQueued` caps its queue as for `registerCallback`; with no handle, the dropped count is
+   * not observable.
+   *
+   * @example
+   * ```typescript
+   * SzLogging.setDefaultCallback("WARN", (record) => console.warn(record.message));
+   * SzLogging.setDefaultOutput({ type: "STDERR" }); // replaces the callback
+   * ```
+   */
+  static setDefaultCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): void;
+
+  /**
+   * Sets the default output. The default level and format are kept.
+   *
+   * A `'FILE'` output creates missing parent directories and truncates the file, unless
+   * `append: true`. If native cannot open it, this throws `SzBadInputError` and the previous
+   * output is kept. A file output is flushed when the output is replaced, by `destroy()`, and
+   * at process exit.
+   *
+   * @example Write JSONL to a file
+   * ```typescript
+   * SzLogging.setDefaultOutput({ type: "FILE", path: "/var/log/senzing/sz.jsonl" });
+   * SzLogging.setDefaultFormat("JSONL");
+   * ```
+   *
+   * @throws {SzBadInputError} `'CALLBACK'` (get-only), a missing or empty path, or an unopenable file
+   */
+  static setDefaultOutput(output: SzLogOutput): void;
+
+  /**
+   * The current default output (`'CALLBACK'` after `setDefaultCallback`).
+   */
+  static getDefaultOutput(): SzLogOutput;
+
+  /**
+   * Sets the default output's format; registered callbacks keep their own. Counts as
+   * configuring logging: environment initialization then keeps the application's default level
+   * and format instead of setting `ERROR` and `'LEGACY'` (as do `setDefaultLogLevel` and
+   * `setDefaultCallback`; `setDefaultOutput` and the `register*` calls do not).
+   *
+   * @throws {SzBadInputError} an unknown format
+   */
+  static setDefaultFormat(format: SzLogFormat): void;
+
+  /**
+   * The default output's format.
+   */
+  static getDefaultFormat(): SzLogFormat;
+
+  /**
+   * Sets the default output's level; registered callbacks keep their own. Safe at any time.
+   * Counts as configuring logging, like `setDefaultFormat`: set it before `new SzEnvironment(...)`
+   * to keep it through initialization (which otherwise sets `ERROR`).
+   *
+   * @example Toggle verbose logging while the engine runs
+   * ```typescript
+   * SzLogging.setDefaultLogLevel(SzLogLevel.Debug);
+   * // ...
+   * SzLogging.setDefaultLogLevel(SzLogLevel.Error);
+   * ```
+   *
+   * @throws {SzBadInputError} an unknown level
+   */
+  static setDefaultLogLevel(level: SzLogLevel): void;
+
+  /**
+   * The default output's level.
+   */
+  static getDefaultLogLevel(): SzLogLevel;
+
+  /**
+   * The effective level: the minimum over the default output and every registered callback. A
+   * message below it is not even formatted. Safe at any time.
+   *
+   * @example
+   * ```typescript
+   * SzLogging.setDefaultLogLevel("ERROR");
+   * const registration = SzLogging.registerCallback("DEBUG", () => {});
+   * SzLogging.getEffectiveLogLevel(); // "DEBUG"
+   * ```
+   */
+  static getEffectiveLogLevel(): SzLogLevel;
+}
+
 declare module './index' {
   interface SzEnvironment {
     /**
@@ -120,9 +316,14 @@ declare module './index' {
      * The environment and its session are process-wide: another `new SzEnvironment(...)` in the
      * same process (a worker thread, say) with the same settings shares them; different settings
      * throw `SzConfigurationError`. Opening the session connects to the repository, so register
-     * log callbacks first (module-level `getLogging()`) to capture its messages. A repository with
-     * no registered config opens too: register one with the config manager, then
+     * log callbacks first (with the static {@link SzLogging}) to capture its messages. A
+     * repository with no registered config opens too: register one with the config manager, then
      * `reinitialize(configId)`.
+     *
+     * There is no verbose flag: the environment uses whatever logging is configured.
+     * Initialization sets the default output to `ERROR` and the `'LEGACY'` format unless the
+     * application configured logging first (`SzLogging.setDefaultLogLevel`, `setDefaultFormat`
+     * or `setDefaultCallback`); raise the level with `SzLogging.setDefaultLogLevel`.
      *
      * @example Create an environment with default settings
      * ```typescript
@@ -140,7 +341,7 @@ declare module './index' {
      * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/environment-and-hubs | environment-and-hubs snippet}
      * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/initialization/lifecycle-patterns | lifecycle-patterns snippet}
      */
-    constructor(moduleName: string, settings: string, verboseLogging?: boolean | undefined | null);
+    constructor(moduleName: string, settings: string);
 
     /**
      * Destroys the environment, closes its session and releases native resources. Engines,
@@ -255,203 +456,11 @@ declare module './index' {
      * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/information/get-version | get-version snippet}
      */
     getProduct(): SzProductWrapper;
-
-    /**
-     * Gets the logging interface (Senzing native libSzLogging): callbacks, levels, formats and
-     * the default output.
-     *
-     * Logging is process-global native state, so every `SzLogging` controls the same logger, at
-     * any time and from any thread. The environment's session opens in the constructor, so use
-     * the module-level `getLogging()` to register callbacks **before** `new SzEnvironment(...)`
-     * to capture its initialization messages. Unlike the other getters this also works **after**
-     * `destroy()`.
-     *
-     * @example Register before the environment starts
-     * ```typescript
-     * const registration = getLogging().registerCallback("INFO", (record) => {
-     *   console.log(`[${record.level}] ${record.session ?? "-"}: ${record.message}`);
-     * });
-     * const env = new SzEnvironment("myApp", settings); // initialization messages reach the callback
-     * // ... use the engine ...
-     * env.destroy();
-     * registration.unregister();
-     * ```
-     *
-     * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/logging/log-callback | log-callback snippet}
-     */
-    getLogging(): SzLogging;
-  }
-
-  /**
-   * Senzing native logging (the Senzing v5 libSzLogging API).
-   *
-   * All state lives in native: each method is one native call, each registration its own native
-   * registration. Every method may be called at any time, from any thread, including while
-   * engine threads log.
-   *
-   * **Delivery:** native calls a callback on the thread that logs (often an engine thread). The
-   * SDK queues the record without blocking that thread and the JS callback runs later,
-   * asynchronously, on the JS thread that registered it, so a record logged during a synchronous
-   * engine call arrives after that call returns. The queue is unbounded unless the callback's
-   * options set `maxQueued` (records over the cap are dropped and counted, see
-   * `SzLogRegistration.getDropped`). For `TRACE` during bulk loads prefer a `'FILE'` default
-   * output to a JS callback. An exception thrown by a callback is reported as an uncaught
-   * exception (`process.on('uncaughtException')`), and delivery continues.
-   *
-   * **Re-entrancy:** a JS callback runs on the event loop, not on native's logging stack, so
-   * unlike in Rust it may unregister its own registration, call `registerCallback`, the
-   * `setDefault*` methods or the engine. Records already queued when a registration is
-   * unregistered (even from inside its own callback) are still delivered.
-   *
-   * **Worker threads:** a registration delivers to the worker that made it. Unregister it before
-   * the worker exits: once the worker's JS environment is gone the registration can no longer be
-   * removed, stays registered for the rest of the process (records for it are skipped) and keeps
-   * the effective level at or below its `minLevel`.
-   *
-   * **Process lifetime:** registrations and default callbacks never keep the Node.js process
-   * alive; records still queued when the process exits are discarded.
-   */
-  interface SzLogging {
-    /**
-     * Registers a callback for log records from every thread. Each record names the session it
-     * was logged for (`record.session`, the environment's module name) or none for a
-     * process-level message.
-     *
-     * `options` is a level (`"INFO"`) or `{ minLevel, format?, maxQueued? }`; the format
-     * defaults to `'BARE'` (the record already carries level and module) and the queue is
-     * unbounded unless `maxQueued` is set. While the registration lives, native lowers the
-     * effective level to `minLevel` if needed.
-     *
-     * The registration is removed by `unregister()` or by disposal (`using registration = ...`).
-     * Garbage collection never unregisters (a registration's lifetime is explicit): a
-     * registration dropped without `unregister()` stays registered for the rest of the process,
-     * and the SDK emits a process warning (code `SZ_LOG_REGISTRATION_COLLECTED`) when it is
-     * collected. Call `leak()` to keep a registration on purpose without the warning.
-     *
-     * @example
-     * ```typescript
-     * const logging = env.getLogging();
-     * logging.setDefaultOutput({ type: "NULL" }); // the callback is the only sink
-     * const registration = logging.registerCallback(
-     *   { minLevel: "WARN", format: "JSONL" },
-     *   (record) => console.log(record.message),
-     * );
-     * ```
-     *
-     * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape (the
-     * message names the field)
-     * @throws {SzUnrecoverableError} native refused the registration (process exit in progress)
-     * @see {@link https://github.com/brianmacy/sz-napi/tree/main/code-snippets/logging/log-callback | log-callback snippet}
-     */
-    registerCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistration;
-
-    /**
-     * Registers a callback for records logged on the calling OS thread only (the JS thread
-     * that registers it, for the synchronous SDK calls it makes).
-     *
-     * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape
-     */
-    registerThreadLocalCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistration;
-
-    /**
-     * Captures the records logged on the calling thread until `finish()`, synchronously (no
-     * event-loop delivery).
-     *
-     * @throws {SzBadInputError} an unknown level or format, or a wrong argument shape
-     */
-    captureThreadLogs(options: SzLogLevel | SzLogCallbackOptions): SzLogCapture;
-
-    /**
-     * Makes `callback` the default output, at `minLevel` and in `format` (default `'BARE'`).
-     *
-     * There is no handle: the callback stays until `setDefaultOutput` or another
-     * `setDefaultCallback` replaces it (native then releases the replaced callback).
-     * `setDefaultLogLevel` changes its level later.
-     * `maxQueued` caps its queue as for `registerCallback`; with no handle, the dropped count is
-     * not observable.
-     *
-     * @example
-     * ```typescript
-     * logging.setDefaultCallback("WARN", (record) => console.warn(record.message));
-     * logging.setDefaultOutput({ type: "STDERR" }); // replaces the callback
-     * ```
-     */
-    setDefaultCallback(options: SzLogLevel | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): void;
-
-    /**
-     * Sets the default output. The default level and format are kept.
-     *
-     * A `'FILE'` output creates missing parent directories and truncates the file, unless
-     * `append: true`. If native cannot open it, this throws `SzBadInputError` and the previous
-     * output is kept. A file output is flushed when the output is replaced, by `destroy()`, and
-     * at process exit.
-     *
-     * @example Write JSONL to a file
-     * ```typescript
-     * logging.setDefaultOutput({ type: "FILE", path: "/var/log/senzing/sz.jsonl" });
-     * logging.setDefaultFormat("JSONL");
-     * ```
-     *
-     * @throws {SzBadInputError} `'CALLBACK'` (get-only), a missing or empty path, or an unopenable file
-     */
-    setDefaultOutput(output: SzLogOutput): void;
-
-    /**
-     * The current default output (`'CALLBACK'` after `setDefaultCallback`).
-     */
-    getDefaultOutput(): SzLogOutput;
-
-    /**
-     * Sets the default output's format; registered callbacks keep their own. Marks native
-     * logging as user-configured: an init's `verboseLogging` no longer changes the default level
-     * or format.
-     *
-     * @throws {SzBadInputError} an unknown format
-     */
-    setDefaultFormat(format: SzLogFormat): void;
-
-    /**
-     * The default output's format.
-     */
-    getDefaultFormat(): SzLogFormat;
-
-    /**
-     * Sets the default output's level; registered callbacks keep their own. Safe at any time.
-     * Marks native logging as user-configured, like `setDefaultFormat`.
-     *
-     * @example Toggle verbose logging while the engine runs
-     * ```typescript
-     * logging.setDefaultLogLevel(SzLogLevel.Debug);
-     * // ...
-     * logging.setDefaultLogLevel(SzLogLevel.Error);
-     * ```
-     *
-     * @throws {SzBadInputError} an unknown level
-     */
-    setDefaultLogLevel(level: SzLogLevel): void;
-
-    /**
-     * The default output's level.
-     */
-    getDefaultLogLevel(): SzLogLevel;
-
-    /**
-     * The effective level: the minimum over the default output and every registered callback. A
-     * message below it is not even formatted. Safe at any time.
-     *
-     * @example
-     * ```typescript
-     * logging.setDefaultLogLevel("ERROR");
-     * const registration = logging.registerCallback("DEBUG", () => {});
-     * logging.getEffectiveLogLevel(); // "DEBUG"
-     * ```
-     */
-    getEffectiveLogLevel(): SzLogLevel;
   }
 
   /**
    * A live native log callback registration, returned by `SzLogging.registerCallback`.
-   * Disposable: `using registration = logging.registerCallback(...)` unregisters at scope exit.
+   * Disposable: `using registration = SzLogging.registerCallback(...)` unregisters at scope exit.
    * Collected without `unregister()` / `leak()`, it stays registered and the SDK emits a
    * process warning (`SZ_LOG_REGISTRATION_COLLECTED`).
    */
@@ -474,7 +483,7 @@ declare module './index' {
      *
      * @example Bound memory while the JS thread is busy
      * ```typescript
-     * const registration = logging.registerCallback(
+     * const registration = SzLogging.registerCallback(
      *   { minLevel: "DEBUG", maxQueued: 10_000 },
      *   (record) => sink.write(record.message),
      * );

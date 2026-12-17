@@ -31,7 +31,7 @@ async function main() {
   const sdk = (sdkModule as any).default ?? sdkModule;
   const { SzEnvironment, SzFlags } = sdk;
 
-  const env = new SzEnvironment(`worker-${workerId}`, settings, false);
+  const env = new SzEnvironment(`worker-${workerId}`, settings);
   const engine = env.getEngine();
 
   parentPort!.on("message", (msg: WorkerMessage) => {

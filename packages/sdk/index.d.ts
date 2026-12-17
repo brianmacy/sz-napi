@@ -145,8 +145,12 @@ export declare class SzEnvironment {
    * initialize the environment and the session groups (`SQL`, `HYBRID` and its clusters, `ER`,
    * ...) open the session, named `module_name`. A second call in the same process returns the
    * same environment and session when the settings match, and fails otherwise.
+   *
+   * There is no verbose flag: initialization sets native's default output to ERROR and the
+   * Legacy format unless the application configured logging first (with the static
+   * `SzLogging`); raise the level with `SzLogging.setDefaultLogLevel`.
    */
-  constructor(moduleName: string, settings: string, verboseLogging?: boolean | undefined | null)
+  constructor(moduleName: string, settings: string)
   /** Checks if the environment has been destroyed. */
   isDestroyed(): boolean
   /**
@@ -172,14 +176,6 @@ export declare class SzEnvironment {
   getDiagnostic(): SzDiagnostic
   /** Gets the product interface for version and license information. */
   getProduct(): SzProductWrapper
-  /**
-   * Gets the logging interface: native callbacks, levels, formats and the default output.
-   *
-   * Logging is process-global native state, available at any time from any thread. Register
-   * callbacks before `new SzEnvironment(...)` (with the module-level `getLogging()`) to capture
-   * initialization messages. Unlike the other getters it also works after `destroy()`.
-   */
-  getLogging(): SzLoggingWrapper
 }
 export type SzEnvironmentWrapper = SzEnvironment
 
@@ -190,7 +186,13 @@ export declare class SzLogCapture {
 }
 export type SzLogCaptureWrapper = SzLogCapture
 
-/** Native logging: callbacks, levels, formats and the default output (process-global state). */
+/**
+ * Native logging: callbacks, levels, formats and the default output (process-global state).
+ *
+ * A static class: every method is static (`SzLogging.registerCallback(...)`) and there are no
+ * instances. It needs no environment: it works before `new SzEnvironment(...)` and after
+ * `destroy()`.
+ */
 export declare class SzLogging {
   /**
    * Registers a callback for log records from every thread.
@@ -201,11 +203,11 @@ export declare class SzLogging {
    * the callback. A registration that is garbage-collected without being unregistered stays
    * registered for the rest of the process.
    */
-  registerCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistrationWrapper
+  static registerCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistrationWrapper
   /** Registers a callback for records logged on the calling OS thread only. */
-  registerThreadLocalCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistrationWrapper
+  static registerThreadLocalCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): SzLogRegistrationWrapper
   /** Captures the records logged on the calling thread until `finish()`. */
-  captureThreadLogs(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions): SzLogCaptureWrapper
+  static captureThreadLogs(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions): SzLogCaptureWrapper
   /**
    * Makes `callback` the default output, at `options.minLevel` and in `options.format`.
    *
@@ -214,31 +216,31 @@ export declare class SzLogging {
    * the process alive. `options.maxQueued`
    * caps its queue; the dropped count is not observable (there is no handle).
    */
-  setDefaultCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): void
+  static setDefaultCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): void
   /**
    * Sets the default output; the default format is kept. A `'FILE'` output creates missing
    * parent directories and throws `SzBadInputError` if native cannot open it (the previous
    * output is kept).
    */
-  setDefaultOutput(output: SzLogOutput): void
+  static setDefaultOutput(output: SzLogOutput): void
   /** The current default output. */
-  getDefaultOutput(): SzLogOutput
+  static getDefaultOutput(): SzLogOutput
   /** Sets the default output's format. Registered callbacks keep their own format. */
-  setDefaultFormat(format: 'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'): void
+  static setDefaultFormat(format: 'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'): void
   /** The default output's format. */
-  getDefaultFormat(): 'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'
+  static getDefaultFormat(): 'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'
   /**
    * Sets the default output's level. Registered callbacks keep their own levels. Safe at any
    * time.
    */
-  setDefaultLogLevel(level: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'): void
+  static setDefaultLogLevel(level: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'): void
   /** The default output's level. */
-  getDefaultLogLevel(): 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'
+  static getDefaultLogLevel(): 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'
   /**
    * The effective level: the minimum over the default output and every registered callback.
    * Safe at any time.
    */
-  getEffectiveLogLevel(): 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'
+  static getEffectiveLogLevel(): 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'
 }
 export type SzLoggingWrapper = SzLogging
 
@@ -294,23 +296,6 @@ export declare function getAllFlags(): Array<FlagEntry>
  * wrapper builds the frozen `SzLogFormat` object from it.
  */
 export declare function getLogFormats(): Array<LogConstantEntry>
-
-/**
- * Gets the logging interface without an `SzEnvironment`.
- *
- * Logging is process-global native state that needs no engine initialization, so this neither
- * creates nor touches the environment singleton: it works before any environment exists and
- * after `destroy()`, and holding the result never makes `destroy()` fail. Equivalent to
- * `env.getLogging()`.
- *
- * ```typescript
- * import { getLogging } from "@senzing/sdk";
- *
- * const logging = getLogging(); // before any SzEnvironment exists
- * logging.setDefaultOutput({ type: "FILE", path: "/var/log/senzing/sz.log" });
- * ```
- */
-export declare function getLogging(): SzLogging
 
 /**
  * Returns every log level, most verbose first, as `{ name, value }` (`{ name: 'Warn', value:

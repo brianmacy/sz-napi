@@ -10,7 +10,9 @@ crate-type = ["cdylib"]
 [dependencies]
 napi = { version = "3", features = ["napi9"] }
 napi-derive = "3"
-sz-rust-sdk = { git = "https://github.com/brianmacy/sz-rust-sdk", rev = "98c094a30726707c63a3a8cfdd9da59c278cd59a" }
+# v5-multi-repo after brianmacy/sz-rust-sdk#66 (static SzLogging, independent of the environment)
+# and #65 (GDEV-5157: SzEnvironment_init takes no verbose flag); pulls sz-rust-sdk-ffi 40757fa.
+sz-rust-sdk = { git = "https://github.com/brianmacy/sz-rust-sdk", rev = "e5fe239e855892ad035ff3f129b3268071b0d90b" }
 serde_json = "1.0"
 
 [build-dependencies]

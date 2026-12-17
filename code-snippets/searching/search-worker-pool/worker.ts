@@ -24,7 +24,7 @@ const { SzEnvironment, SzFlags } = sdk;
 const workerId: number = workerData.workerId;
 const settings: string = workerData.settings;
 
-const env = new SzEnvironment(`search-worker-${workerId}`, settings, false);
+const env = new SzEnvironment(`search-worker-${workerId}`, settings);
 const engine = env.getEngine();
 
 console.log(`[worker-${workerId}] Environment initialized.`);

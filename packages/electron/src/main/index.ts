@@ -89,7 +89,7 @@ export class SzElectronEnvironment {
   /**
    * Initialize the SDK worker and Senzing environment.
    */
-  async initialize(settings: string, opts?: { moduleName?: string; verbose?: boolean }) {
+  async initialize(settings: string, opts?: { moduleName?: string }) {
     const result = await this.callWorker("lifecycle", "initialize", [settings, opts]);
     if (result.__szError) {
       throw deserializeSzError(result);

@@ -54,7 +54,7 @@ if (existsSync(dbPath)) unlinkSync(dbPath);
 execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
 // -- Initialize Senzing -------------------------------------------------------
-const env = new SzEnvironment("trpc-server-example", settings, false);
+const env = new SzEnvironment("trpc-server-example", settings);
 
 // Bootstrap data sources
 const configManager = env.getConfigManager();

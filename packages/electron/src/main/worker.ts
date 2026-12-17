@@ -64,11 +64,7 @@ parentPort.on("message", (req: any) => {
       switch (req.method) {
         case "initialize": {
           const [settings, opts] = req.args;
-          env = new SzEnvironment(
-            opts?.moduleName ?? "sz-electron",
-            settings,
-            opts?.verbose ?? false
-          );
+          env = new SzEnvironment(opts?.moduleName ?? "sz-electron", settings);
           respond({ success: true });
           return;
         }

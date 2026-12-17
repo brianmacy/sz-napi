@@ -24,7 +24,7 @@ const { settings, workerId } = workerData as {
   workerId: number;
 };
 
-const env = new SzEnvironment(`redo-worker-${workerId}`, settings, false);
+const env = new SzEnvironment(`redo-worker-${workerId}`, settings);
 const engine = env.getEngine();
 let processed = 0;
 

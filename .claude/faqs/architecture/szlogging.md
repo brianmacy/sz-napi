@@ -4,6 +4,7 @@
 
 All logging state lives in native libSzLogging, exactly as in `sz-rust-sdk` (the reference design; C#, Java and Python follow it). `packages/sdk/src/logging.rs` keeps no registry, dispatcher or formatter: each JS registration is one native registration whose closure forwards records to JS through a napi `ThreadsafeFunction`.
 
+- **Static class:** `SzLogging` has only static methods (`SzLogging.registerCallback(...)`), as `sz-rust-sdk`'s `pub enum SzLogging {}` (#66). Logging is process-global native state with one implementation, independent of `SzEnvironment`: no logging object, no lifetime, no ordering rule with the environment or registrations. The native napi class has non-writable statics, so `packages/sdk/js/logging.js` builds the public JS class (`new` throws `TypeError`) over them with validation and error mapping; `sdk.d.ts` declares it (`private constructor`, `static` methods), since interface merging cannot add statics. `getLogging()` / `env.getLogging()` are gone (v5 clean break, no shim).
 - **Non-blocking:** the closure runs on whatever thread logs (often an engine thread) and queues with `ThreadsafeFunctionCallMode::NonBlocking`, so a logging thread never waits on the event loop.
 - **Bounded queue (opt-in):** `{ minLevel, format?, maxQueued? }`. With `maxQueued`, records over the cap are dropped and counted; read the count with `SzLogRegistration.getDropped()`. Without it the queue is unbounded.
 - **Weak:** the function is unref'd, so a registration never keeps the process alive. Records still queued at exit are discarded.
