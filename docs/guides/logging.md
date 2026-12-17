@@ -40,21 +40,23 @@ registration.unregister();                 // after destroy: nothing else is log
 ## The Senzing 4.5.0 usage rule
 
 **Change registrations, the default callback, the default output or the default format only while
-no engine threads are running: before the first engine initialization or after `destroy()`.**
-`setDefaultLogLevel` and `getEffectiveLogLevel` are safe at any time.
+no Senzing threads are running: before the first initialization of any subsystem or after
+`destroy()`.** `setDefaultLogLevel` and `getEffectiveLogLevel` are safe at any time, also while
+Senzing threads log.
 
-- "Before the first engine initialization" means before the first `getEngine()`,
-  `getDiagnostic()` or `reinitialize()`.
+- "The first initialization" means the first `getEngine()`, `getDiagnostic()`,
+  `getConfigManager()`, `getProduct()` or `reinitialize()`: each initializes a native subsystem,
+  which can start threads and open connections that log.
 - Senzing starts its own threads at engine initialization that log until `destroy()`, so finishing
   your own work is not enough.
-- The SDK does not enforce the rule. Senzing 4.5.0 rebuilds its sink list for these calls without
-  synchronizing with threads that are logging; the full concurrency guarantees need a newer
-  Senzing (GDEV-4960).
+- Breaking the rule is **undefined behavior inside native**: Senzing 4.5.0 rebuilds its sink list
+  for these calls without synchronizing with threads that are logging. The SDK keeps its own
+  memory valid (see [Process lifetime](#process-lifetime)) but cannot make native safe, and it does
+  not enforce the rule. The full concurrency guarantees need a newer Senzing (GDEV-4960).
 
-The rule follows engine threads, not an environment object: `SzLogging` needs no environment, so
-configure it before the first engine initialization (that also captures the initialization
-messages) and change it again only after `destroy()`. In short: register before init, unregister
-after destroy.
+The rule follows Senzing threads, not an environment object: `SzLogging` needs no environment, so
+configure it before the first initialization (that also captures the initialization messages) and
+change it again only after `destroy()`. In short: register before init, unregister after destroy.
 
 ## Delivery: asynchronous, non-blocking
 
@@ -91,28 +93,32 @@ thread-safe function, so a logging thread never waits for the event loop:
   | `timestampNs` | `bigint \| undefined` | UTC nanoseconds since the epoch; `undefined` until Senzing 4.5.1 / 4.6.0             |
   | `threadId`    | `bigint \| undefined` | OS thread id; `undefined` until Senzing 4.5.1 / 4.6.0                               |
 
-- An exception thrown by a callback is reported as an uncaught exception
-  (`process.on('uncaughtException')`), as for any event callback, and delivery continues. Catch
-  inside the callback if that is not what you want.
+- An exception thrown by a callback is an uncaught exception, as for any event callback: with no
+  `process.on('uncaughtException')` handler, Node.js exits the process (its default); with one,
+  the handler receives it and delivery continues. Catch inside the callback if neither is what
+  you want.
 - In a worker thread, a registration delivers to that worker. **Unregister it before the worker
   exits.** When the worker exits, its pending records are discarded and later records are skipped
   before they are copied, but the native registration cannot be removed once its JavaScript
   environment is gone: it stays registered for the rest of the process and keeps the effective
   level at or below its `minLevel` (the SDK never unregisters from an environment-teardown hook,
-  since that could race engine threads, which is unsafe on Senzing 4.5.0).
+  since that could race Senzing threads, which is unsafe on Senzing 4.5.0).
 
 ## Re-entrancy
 
 A JavaScript callback runs on the event loop, not on native's logging stack (unlike a Rust
 callback, which runs inside native). So inside a callback you may:
 
-- unregister the callback's own registration (records already queued are still delivered),
+- unregister the callback's own registration (records already queued are still delivered). This
+  removes the native registration completely: it is not the Rust SDK's unregister from inside a
+  native callback, which leaves an inactive native registration that keeps the effective level
+  lowered,
 - call `registerCallback`, `setDefaultCallback`, `setDefaultOutput`, `setDefaultFormat`,
   `setDefaultLogLevel`,
 - call the engine.
 
 The Senzing 4.5.0 usage rule still applies to these calls: change registrations and the default
-output only while no engine threads run. A record logged during a synchronous engine call is
+output only while no Senzing threads run. A record logged during a synchronous engine call is
 delivered after that call returns, so a callback that runs after `destroy()` is within the rule.
 
 ## Process lifetime
@@ -121,6 +127,14 @@ Registrations and default callbacks never keep the Node.js process alive (their 
 functions are unref'd). Records still queued when the process exits are discarded, so drain the
 queue (for example `await new Promise((r) => setTimeout(r, 100))`) after `destroy()` if you need
 every record.
+
+Native does not hold the JavaScript callback: it holds a pointer to a small per-callback shell
+(two words) that is **never freed**, because Senzing 4.5.0 does not wait for invocations running
+on other threads when it unregisters, and ignores unregistering once process exit has begun.
+`unregister()`, or replacing a default callback, deactivates the shell (the callback is not called
+again) and releases the JavaScript callback as soon as no native invocation is running it, which
+can be on a native logging thread. The leaked shells are intended; a leak checker may report them
+at exit.
 
 ## Registrations
 
@@ -140,7 +154,7 @@ Remove a registration with `unregister()` (idempotent) or by disposal:
 
 Records already queued when you unregister are still delivered.
 
-**Garbage collection never unregisters.** It runs at arbitrary times, possibly while engine threads
+**Garbage collection never unregisters.** It runs at arbitrary times, possibly while Senzing threads
 log, which the 4.5.0 usage rule forbids. A registration that becomes unreachable without
 `unregister()` stays registered for the rest of the process, like `leak()`: its callback keeps
 running and the effective level stays at or below its `minLevel`. The SDK emits a process warning
@@ -168,16 +182,23 @@ level) throw `SzBadInputError` naming the field and the value received.
 
 - On Senzing 4.5.0 `setDefaultOutput` resets the format to `'LEGACY'`, so call `setDefaultFormat`
   **after** it.
-- A `'FILE'` output is opened for append first and throws `SzBadInputError` naming the path if it
-  cannot be opened (Senzing 4.5.0 reports no status); the previous output is kept.
+- A `'FILE'` output is first opened as native opens it (write, create, truncate) and throws
+  `SzBadInputError` naming the path if it cannot be opened, for example an append-only file
+  (Senzing 4.5.0 reports no status); the previous output is kept.
 - **Flushing:** a file output is flushed when the output is replaced or at process exit. On
   Senzing 4.5.0 `destroy()` does not flush it, so call `setDefaultOutput(...)` after `destroy()`
   before reading the file.
 - A default callback has no handle. It stays until `setDefaultOutput` or another
-  `setDefaultCallback` replaces it; on Senzing 4.5.0 a replaced callback is leaked, so set it once.
+  `setDefaultCallback` replaces it; the replaced callback is released once no native invocation is
+  running it.
+- On Senzing 4.5.0, give a default callback the `'BARE'` (default), `'LEGACY'` or `'JSONL'`
+  format, not `'DEFAULT'`: native's default callback sink is unlocked and its `'DEFAULT'`
+  formatter rewrites shared state per record, so several logging threads race on it (torn
+  timestamps; formally undefined behavior). Registered callbacks and the stderr, stdout, file and
+  null outputs are unaffected. Senzing v5 fixes this race.
 - `setDefaultLogLevel`, `setDefaultFormat` and `setDefaultCallback` mark logging as configured by
   the application: from then on the environment's `verboseLogging` no longer changes the default
-  level or format at engine initialization.
+  level or format at each subsystem initialization.
 
 ## Levels and formats
 

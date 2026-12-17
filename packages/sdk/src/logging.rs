@@ -13,14 +13,17 @@
 //!   still queued when the process exits are discarded.
 //! - **Environment gone:** once the registering JS environment is torn down (a worker exited), the
 //!   closure returns before copying the record. The native registration itself stays: removing it
-//!   from an environment-teardown hook could race engine threads, which is unsafe on 4.5.0.
+//!   from an environment-teardown hook could race Senzing threads, which is unsafe on 4.5.0.
+//! - **Released from any thread:** `sz-rust-sdk` drops the closure once it is deactivated and idle,
+//!   which can be on a native logging thread (the last running invocation drops it) and after the
+//!   JS environment is gone. [`JsTarget`] releases the thread-safe function race-free from there.
 //!
 //! `SzLogging` is a static class (no instances), like `sz-rust-sdk`'s `SzLogging`: logging is
 //! process-global native state with one implementation, independent of every `SzEnvironment`.
 //! There is no logging object to create, keep alive or destroy; an environment uses whatever
 //! logging is configured. On Senzing 4.5.0, *when* registrations, the default callback, output or
-//! format may change still follows engine threads: only before the first engine initialization or
-//! after `destroy()` (register before init, unregister after destroy).
+//! format may change still follows Senzing threads: only before the first initialization of any
+//! subsystem or after `destroy()` (register before init, unregister after destroy).
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -87,6 +90,46 @@ struct InFlight(Arc<QueueLimit>);
 impl Drop for InFlight {
     fn drop(&mut self) {
         self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The JS callback's thread-safe function, owned by the forwarding closure and released race-free
+/// from whichever thread drops that closure.
+///
+/// Since `sz-rust-sdk` #68 the closure is dropped exactly once, when it is deactivated and no
+/// invocation is running it, which can be on a native logging thread and after the registering JS
+/// environment was torn down. napi-rs's own `Drop` (`ThreadsafeFunctionHandle`) releases under a
+/// read lock taken only after the last `Arc` is gone; in that window an environment teardown's
+/// finalizer can no longer upgrade its weak handle, so it does not wait for the lock, and Node.js
+/// frees the function that `Drop` then releases. This `Drop` runs while the function, and so the
+/// last strong `Arc`, is still alive: it releases under the write lock the finalizer also takes,
+/// then marks the handle aborted so napi-rs's `Drop` does nothing. Teardown therefore either ran
+/// first (aborted: nothing to release) or waits until the release is done.
+struct JsTarget(LogFunction);
+
+impl Drop for JsTarget {
+    fn drop(&mut self) {
+        let handle = &self.0.handle;
+        handle.with_write_aborted(|mut aborted| {
+            if *aborted {
+                return;
+            }
+            let raw = handle.get_raw();
+            if !raw.is_null() {
+                // SAFETY: not aborted, checked under the write lock while this `Arc` is alive, so
+                // Node.js has not finalized `raw`: its teardown finalizer blocks on this lock. The
+                // closure acquired `raw` once (at creation) and this is its only release. Release
+                // (not abort) keeps delivering records already queued. The status is not checked:
+                // a destructor on an arbitrary thread can do nothing with it (napi-rs does the same).
+                let _ = unsafe {
+                    napi::sys::napi_release_threadsafe_function(
+                        raw,
+                        napi::sys::ThreadsafeFunctionReleaseMode::release,
+                    )
+                };
+            }
+            *aborted = true;
+        });
     }
 }
 
@@ -288,17 +331,20 @@ fn forward_to(
     callback: &JsLogFunction<'_>,
     max_queued: Option<NonZeroU32>,
 ) -> napi::Result<(SzLogCallback, Option<Arc<QueueLimit>>)> {
-    let function: LogFunction = callback
-        .build_threadsafe_function::<Queued>()
-        .weak::<true>()
-        .callee_handled::<false>()
-        // Runs on the JS thread; the slot is released here, as the record reaches JS.
-        .build_callback(|ctx| Ok(ctx.value.record))?;
+    let target = JsTarget(
+        callback
+            .build_threadsafe_function::<Queued>()
+            .weak::<true>()
+            .callee_handled::<false>()
+            // Runs on the JS thread; the slot is released here, as the record reaches JS.
+            .build_callback(|ctx| Ok(ctx.value.record))?,
+    );
     let limit = max_queued.map(QueueLimit::new);
     let queue = limit.clone();
     let forward: SzLogCallback = Box::new(move |record: &SzLogRecord<'_>| {
         // The JS environment is gone (a worker exited, or the process is exiting): skip the copy
         // napi would only discard.
+        let function = &target.0;
         if function.aborted() {
             return;
         }
@@ -412,9 +458,11 @@ impl SzLoggingWrapper {
     /// Makes `callback` the default output, at `options.minLevel` and in `options.format`.
     ///
     /// There is no handle: the callback stays until `setDefaultOutput` or another
-    /// `setDefaultCallback` replaces it. On Senzing 4.5.0 a replaced callback is leaked (there is
-    /// no release hook), so set it once. It does not keep the process alive. `options.maxQueued`
-    /// caps its queue; the dropped count is not observable (there is no handle).
+    /// `setDefaultCallback` replaces it; the replaced callback is released once no invocation is
+    /// running it. It does not keep the process alive. `options.maxQueued` caps its queue; the
+    /// dropped count is not observable (there is no handle). On Senzing 4.5.0 with several logging
+    /// threads, use the `'BARE'`, `'LEGACY'` or `'JSONL'` format, not `'DEFAULT'` (native's default
+    /// callback sink is unlocked and its `'DEFAULT'` formatter is not thread-safe).
     #[napi(strict)]
     pub fn set_default_callback(
         #[napi(
@@ -429,8 +477,9 @@ impl SzLoggingWrapper {
     }
 
     /// Sets the default output. On Senzing 4.5.0 the default format resets to `'LEGACY'`, so call
-    /// `setDefaultFormat` after this. A `'FILE'` output is opened for append first (creating
-    /// missing parent directories) and throws `SzBadInputError` if it cannot be opened.
+    /// `setDefaultFormat` after this. A `'FILE'` output is first opened as native opens it (write,
+    /// create, truncate; creating missing parent directories) and throws `SzBadInputError` if it
+    /// cannot be opened (for example an append-only file); the previous output is kept.
     #[napi]
     pub fn set_default_output(output: JsLogOutput) -> napi::Result<()> {
         let output = output.into_output().map_err(sz_error_to_napi)?;
@@ -513,7 +562,8 @@ impl SzLogRegistrationWrapper {
 
 impl Drop for SzLogRegistrationWrapper {
     /// Garbage collection never unregisters: GC runs at arbitrary times, and on Senzing 4.5.0
-    /// unregistering while engine threads log is unsafe. An unreleased registration is leaked.
+    /// unregistering while Senzing threads log is undefined behavior inside native. An unreleased
+    /// registration is leaked.
     fn drop(&mut self) {
         if let Some(registration) = self.inner.take() {
             registration.leak();
@@ -525,8 +575,9 @@ impl Drop for SzLogRegistrationWrapper {
 impl SzLogRegistrationWrapper {
     /// Unregisters the callback. Calling it again does nothing.
     ///
-    /// On Senzing 4.5.0, call it only while no engine threads run (before the first engine
-    /// initialization or after `destroy()`). Records already queued are still delivered.
+    /// On Senzing 4.5.0, call it only while no Senzing threads run (before the first initialization
+    /// of any subsystem or after `destroy()`). Records already queued are still delivered. The JS
+    /// callback is released once no native invocation is running it.
     #[napi]
     pub fn unregister(&mut self) {
         drop(self.inner.take());
