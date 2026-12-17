@@ -14,6 +14,12 @@ used an independent 0.x line.
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **`SzLogging` is a static class, independent of the environment** (sz-rust-sdk#67). Logging is process-global native state with one implementation (libSzLogging), so there is no logging object to create, keep alive or destroy; the environment uses whatever logging is configured, and only the registered callbacks vary. Every method is static and keeps its name: `SzLogging.registerCallback(...)`, `SzLogging.setDefaultLogLevel(...)`, and so on; `new SzLogging()` throws `TypeError`. Removed with no shim: the module-level `getLogging()`, `env.getLogging()` and `SzLogging` instances. Registrations are unchanged (`unregister()`, `leak()`, `using`), and so are `new SzEnvironment(moduleName, settings, verboseLogging?)` and its verbose flag. The Senzing 4.5.0 usage rule still applies and follows engine threads, not an environment object: change registrations, the default callback, output or format only before the first engine initialization or after `destroy()` (register before init, unregister after destroy). New tests: the static, non-constructible surface, logging in a process with no environment at all, and a registration made before the environment and unregistered after its `destroy()`.
+  - **Migration:** `getLogging().setDefaultLogLevel(level)` and `env.getLogging().setDefaultLogLevel(level)` become `SzLogging.setDefaultLogLevel(level)` (`import { SzLogging } from "@senzing/sdk"`); likewise for every other logging method.
+- `sz-rust-sdk` is pinned to `12302cd` (`main` after #67, static `SzLogging`). This also takes #59 (`log` 0.4.35), #61 (`thiserror` dropped) and #63 (config-ID init, diagnostic init/reinit, native init errors kept); the bindings needed no change for them.
+
 ### Changed
 
 - FAQ MCP server synced to the-faq-mcp reference: `mcp<2` pinned in the PEP 723 header (mcp 2.x removed `mcp.server.fastmcp`, so the unpinned server failed to start), background re-index so edited FAQs are served without a restart, and the reference `.mcp.json` launcher (repo-root resolution; `.claude/.faq-venv` → `uv run --script` → `python` fallback).

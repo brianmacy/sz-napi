@@ -14,6 +14,13 @@
 //! - **Environment gone:** once the registering JS environment is torn down (a worker exited), the
 //!   closure returns before copying the record. The native registration itself stays: removing it
 //!   from an environment-teardown hook could race engine threads, which is unsafe on 4.5.0.
+//!
+//! `SzLogging` is a static class (no instances), like `sz-rust-sdk`'s `SzLogging`: logging is
+//! process-global native state with one implementation, independent of every `SzEnvironment`.
+//! There is no logging object to create, keep alive or destroy; an environment uses whatever
+//! logging is configured. On Senzing 4.5.0, *when* registrations, the default callback, output or
+//! format may change still follows engine threads: only before the first engine initialization or
+//! after `destroy()` (register before init, unregister after destroy).
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -24,13 +31,11 @@ use napi::Status;
 use napi::bindgen_prelude::{BigInt, Either, Function, Unknown};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
-use sz_rust_sdk::core::environment::SzEnvironmentCore;
 use sz_rust_sdk::error::SzError;
 use sz_rust_sdk::logging::{
     SzLogCallback, SzLogCallbackOptions, SzLogEntry, SzLogFormat, SzLogLevel, SzLogOutput,
-    SzLogRecord, SzLogRegistration,
+    SzLogRecord, SzLogRegistration, SzLogging,
 };
-use sz_rust_sdk::traits::{SzEnvironment, SzLogging};
 
 use crate::error::sz_error_to_napi;
 
@@ -325,16 +330,12 @@ fn released() -> napi::Error {
 }
 
 /// Native logging: callbacks, levels, formats and the default output (process-global state).
+///
+/// A static class: every method is static (`SzLogging.registerCallback(...)`) and there are no
+/// instances. It needs no environment: it works before `new SzEnvironment(...)` and after
+/// `destroy()`.
 #[napi(js_name = "SzLogging")]
-pub struct SzLoggingWrapper {
-    inner: Arc<dyn SzLogging>,
-}
-
-impl SzLoggingWrapper {
-    pub fn from_inner(inner: Arc<dyn SzLogging>) -> Self {
-        Self { inner }
-    }
-}
+pub struct SzLoggingWrapper {}
 
 #[napi]
 impl SzLoggingWrapper {
@@ -347,7 +348,6 @@ impl SzLoggingWrapper {
     /// registered for the rest of the process.
     #[napi(strict)]
     pub fn register_callback(
-        &self,
         #[napi(
             ts_arg_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions"
         )]
@@ -356,8 +356,7 @@ impl SzLoggingWrapper {
     ) -> napi::Result<SzLogRegistrationWrapper> {
         let options = parse_options(options)?;
         let (forward, queue) = forward_to(&callback, options.max_queued)?;
-        self.inner
-            .register_callback(options.native, forward)
+        SzLogging::register_callback(options.native, forward)
             .map(|registration| SzLogRegistrationWrapper::new(registration, queue))
             .map_err(sz_error_to_napi)
     }
@@ -368,7 +367,6 @@ impl SzLoggingWrapper {
     /// accepts a thread-local registration but never delivers to it, GDEV-4960).
     #[napi(strict)]
     pub fn register_thread_local_callback(
-        &self,
         #[napi(
             ts_arg_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions"
         )]
@@ -377,8 +375,7 @@ impl SzLoggingWrapper {
     ) -> napi::Result<SzLogRegistrationWrapper> {
         let options = parse_options(options)?;
         let (forward, queue) = forward_to(&callback, options.max_queued)?;
-        self.inner
-            .register_thread_local_callback(options.native, forward)
+        SzLogging::register_thread_local_callback(options.native, forward)
             .map(|registration| SzLogRegistrationWrapper::new(registration, queue))
             .map_err(sz_error_to_napi)
     }
@@ -389,7 +386,6 @@ impl SzLoggingWrapper {
     /// `SzConfigurationError`.
     #[napi]
     pub fn capture_thread_logs(
-        &self,
         #[napi(
             ts_arg_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions"
         )]
@@ -398,17 +394,15 @@ impl SzLoggingWrapper {
         let options = parse_options(options)?;
         let entries = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = Arc::clone(&entries);
-        let registration = self
-            .inner
-            .register_thread_local_callback(
-                options.native,
-                Box::new(move |record: &SzLogRecord<'_>| {
-                    sink.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(record.to_entry());
-                }),
-            )
-            .map_err(sz_error_to_napi)?;
+        let registration = SzLogging::register_thread_local_callback(
+            options.native,
+            Box::new(move |record: &SzLogRecord<'_>| {
+                sink.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(record.to_entry());
+            }),
+        )
+        .map_err(sz_error_to_napi)?;
         Ok(SzLogCaptureWrapper {
             registration: Some(registration),
             entries,
@@ -423,7 +417,6 @@ impl SzLoggingWrapper {
     /// caps its queue; the dropped count is not observable (there is no handle).
     #[napi(strict)]
     pub fn set_default_callback(
-        &self,
         #[napi(
             ts_arg_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions"
         )]
@@ -432,28 +425,23 @@ impl SzLoggingWrapper {
     ) -> napi::Result<()> {
         let options = parse_options(options)?;
         let (forward, _queue) = forward_to(&callback, options.max_queued)?;
-        self.inner
-            .set_default_callback(options.native, forward)
-            .map_err(sz_error_to_napi)
+        SzLogging::set_default_callback(options.native, forward).map_err(sz_error_to_napi)
     }
 
     /// Sets the default output. On Senzing 4.5.0 the default format resets to `'LEGACY'`, so call
     /// `setDefaultFormat` after this. A `'FILE'` output is opened for append first (creating
     /// missing parent directories) and throws `SzBadInputError` if it cannot be opened.
     #[napi]
-    pub fn set_default_output(&self, output: JsLogOutput) -> napi::Result<()> {
+    pub fn set_default_output(output: JsLogOutput) -> napi::Result<()> {
         let output = output.into_output().map_err(sz_error_to_napi)?;
-        self.inner
-            .set_default_output(output)
-            .map_err(sz_error_to_napi)
+        SzLogging::set_default_output(output).map_err(sz_error_to_napi)
     }
 
     /// The current default output. Requires Senzing >= 4.5.1 / 4.6.0 (throws
     /// `SzConfigurationError` on 4.5.0).
     #[napi]
-    pub fn get_default_output(&self) -> napi::Result<JsLogOutput> {
-        self.inner
-            .get_default_output()
+    pub fn get_default_output() -> napi::Result<JsLogOutput> {
+        SzLogging::get_default_output()
             .and_then(JsLogOutput::from_output)
             .map_err(sz_error_to_napi)
     }
@@ -461,21 +449,17 @@ impl SzLoggingWrapper {
     /// Sets the default output's format. Registered callbacks keep their own format.
     #[napi]
     pub fn set_default_format(
-        &self,
         #[napi(ts_arg_type = "'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'")] format: String,
     ) -> napi::Result<()> {
         let format = parse_format(&format)?;
-        self.inner
-            .set_default_format(format)
-            .map_err(sz_error_to_napi)
+        SzLogging::set_default_format(format).map_err(sz_error_to_napi)
     }
 
     /// The default output's format. Requires Senzing >= 4.5.1 / 4.6.0 (throws
     /// `SzConfigurationError` on 4.5.0).
     #[napi(ts_return_type = "'LEGACY' | 'JSONL' | 'BARE' | 'DEFAULT'")]
-    pub fn get_default_format(&self) -> napi::Result<String> {
-        self.inner
-            .get_default_format()
+    pub fn get_default_format() -> napi::Result<String> {
+        SzLogging::get_default_format()
             .map(|f| f.as_str().to_owned())
             .map_err(sz_error_to_napi)
     }
@@ -484,22 +468,18 @@ impl SzLoggingWrapper {
     /// time.
     #[napi]
     pub fn set_default_log_level(
-        &self,
         #[napi(ts_arg_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'")]
         level: String,
     ) -> napi::Result<()> {
         let level = parse_level(&level)?;
-        self.inner
-            .set_default_log_level(level)
-            .map_err(sz_error_to_napi)
+        SzLogging::set_default_log_level(level).map_err(sz_error_to_napi)
     }
 
     /// The default output's level. Requires Senzing >= 4.5.1 / 4.6.0 (throws
     /// `SzConfigurationError` on 4.5.0).
     #[napi(ts_return_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'")]
-    pub fn get_default_log_level(&self) -> napi::Result<String> {
-        self.inner
-            .get_default_log_level()
+    pub fn get_default_log_level() -> napi::Result<String> {
+        SzLogging::get_default_log_level()
             .map(|l| l.as_str().to_owned())
             .map_err(sz_error_to_napi)
     }
@@ -507,9 +487,8 @@ impl SzLoggingWrapper {
     /// The effective level: the minimum over the default output and every registered callback.
     /// Safe at any time.
     #[napi(ts_return_type = "'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF'")]
-    pub fn get_effective_log_level(&self) -> napi::Result<String> {
-        self.inner
-            .get_effective_log_level()
+    pub fn get_effective_log_level() -> napi::Result<String> {
+        SzLogging::get_effective_log_level()
             .map(|l| l.as_str().to_owned())
             .map_err(sz_error_to_napi)
     }
@@ -629,28 +608,6 @@ impl SzLogCaptureWrapper {
     }
 }
 
-/// Gets the logging interface without an `SzEnvironment`.
-///
-/// Logging is process-global native state that needs no engine initialization, so this neither
-/// creates nor touches the environment singleton: it works before any environment exists and
-/// after `destroy()`, and holding the result never makes `destroy()` fail. Equivalent to
-/// `env.getLogging()`.
-///
-/// ```typescript
-/// import { getLogging } from "@senzing/sdk";
-///
-/// const logging = getLogging(); // before any SzEnvironment exists
-/// logging.setDefaultOutput({ type: "FILE", path: "/var/log/senzing/sz.log" });
-/// ```
-#[napi(js_name = "getLogging")]
-pub fn get_logging() -> napi::Result<SzLoggingWrapper> {
-    // A plain `SzEnvironmentCore` value (not `get_instance`): no singleton, no native call. Its
-    // `get_logging` returns sz-rust-sdk's stateless `SzLoggingCore`.
-    let env = SzEnvironmentCore::new("sz-napi-logging", "{}", false).map_err(sz_error_to_napi)?;
-    let logging = env.get_logging().map_err(sz_error_to_napi)?;
-    Ok(SzLoggingWrapper::from_inner(Arc::from(logging)))
-}
-
 /// A named log constant (`name` is the Rust variant name, `value` the canonical string).
 #[napi(object)]
 pub struct LogConstantEntry {
@@ -743,11 +700,11 @@ mod tests {
     }
 
     #[test]
-    fn test_module_get_logging_needs_no_environment() {
-        // No native call: the effective-level query below is the first one, and it needs no init.
-        let logging = get_logging().unwrap();
-        assert!(SzEnvironmentCore::try_get_instance().is_none());
-        assert!(logging.get_effective_log_level().is_ok());
+    fn test_static_logging_needs_no_environment() {
+        // Logging needs no environment: no environment exists before or after the call.
+        assert!(sz_rust_sdk::core::SzEnvironmentCore::try_get_instance().is_none());
+        assert!(SzLoggingWrapper::get_effective_log_level().is_ok());
+        assert!(sz_rust_sdk::core::SzEnvironmentCore::try_get_instance().is_none());
     }
 
     #[test]

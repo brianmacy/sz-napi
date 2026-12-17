@@ -5,6 +5,8 @@ Demonstrates Senzing native logging (`SzLogging`, Senzing 4.5.0+) from Node.js:
 - **Module statistics:** a registered callback counts records per module and level.
 - **Verbosity toggle:** the default output is a callback (`setDefaultCallback`) whose level is
   raised and lowered with `setDefaultLogLevel` while the engine runs (safe at any time).
+- **No environment needed:** `SzLogging` is a static class (`SzLogging.registerCallback(...)`),
+  independent of the environment; the environment uses whatever logging is configured.
 - **The Senzing 4.5.0 usage rule:** callbacks and the default output are set up before the engine
   is initialized and removed after `destroy()`.
 - **Asynchronous delivery:** native calls the callbacks on the thread that logs; the SDK queues the

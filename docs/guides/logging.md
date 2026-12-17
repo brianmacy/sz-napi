@@ -7,10 +7,14 @@ category: Reference
 # Logging
 
 `@senzing/sdk` exposes Senzing's native logging library (libSzLogging, first shipped in Senzing
-4.5.0, the minimum version this SDK supports) through `getLogging()` (a module-level function
-that needs no environment) or `env.getLogging()`. You can receive log records in JavaScript,
-route the default output to stderr, stdout, a file or nowhere, choose the message format, and
-change the level at runtime.
+4.5.0, the minimum version this SDK supports) through `SzLogging`, a static class: every method
+is static (`SzLogging.setDefaultLogLevel("INFO")`) and there is no logging object to create, keep
+alive or destroy. You can receive log records in JavaScript, route the default output to stderr,
+stdout, a file or nowhere, choose the message format, and change the level at runtime.
+
+Logging is process-global native state with one implementation, independent of every
+`SzEnvironment`: it needs no environment, works before `new SzEnvironment(...)` and after
+`destroy()`, and the environment uses whatever logging is configured.
 
 All logging state lives in native libSzLogging. The SDK keeps no registry, dispatcher, cache or
 formatter of its own: every call is one native call, and every registration is its own native
@@ -19,16 +23,14 @@ registration. The API mirrors the Rust SDK (`sz-rust-sdk` 4.5.0) in camelCase.
 ## Quick start
 
 ```typescript
-import { SzEnvironment, SzLogLevel, getLogging } from "@senzing/sdk";
+import { SzEnvironment, SzLogging, SzLogLevel } from "@senzing/sdk";
 
-const env = new SzEnvironment("my-app", settings);
-const logging = getLogging();              // no environment or native initialization needed
-
-logging.setDefaultOutput({ type: "NULL" }); // the callback is the only sink
-const registration = logging.registerCallback(SzLogLevel.Info, (record) => {
+SzLogging.setDefaultOutput({ type: "NULL" }); // the callback is the only sink
+const registration = SzLogging.registerCallback(SzLogLevel.Info, (record) => {
   console.log(`[${record.level}] ${record.module}: ${record.message}`);
 });
 
+const env = new SzEnvironment("my-app", settings);
 const engine = env.getEngine();            // initialization messages reach the callback
 // ... use the engine ...
 env.destroy();
@@ -49,10 +51,10 @@ no engine threads are running: before the first engine initialization or after `
   synchronizing with threads that are logging; the full concurrency guarantees need a newer
   Senzing (GDEV-4960).
 
-`getLogging()` and `env.getLogging()` work before the engine is initialized and also after
-`destroy()`, which is when the rule allows these changes. Prefer the module-level `getLogging()`:
-it creates no `SzEnvironment` handle, so holding it never makes `destroy()` fail with "other
-references still exist".
+The rule follows engine threads, not an environment object: `SzLogging` needs no environment, so
+configure it before the first engine initialization (that also captures the initialization
+messages) and change it again only after `destroy()`. In short: register before init, unregister
+after destroy.
 
 ## Delivery: asynchronous, non-blocking
 
@@ -70,7 +72,7 @@ thread-safe function, so a logging thread never waits for the event loop:
   while the cap is reached are dropped and counted by `registration.getDropped()`:
 
   ```typescript
-  const registration = logging.registerCallback({ minLevel: "DEBUG", maxQueued: 10_000 }, onRecord);
+  const registration = SzLogging.registerCallback({ minLevel: "DEBUG", maxQueued: 10_000 }, onRecord);
   // ...
   console.log(`dropped ${registration.getDropped()} records`);
   ```
@@ -131,7 +133,7 @@ Remove a registration with `unregister()` (idempotent) or by disposal:
 
 ```typescript
 {
-  using registration = logging.registerCallback("DEBUG", onRecord);
+  using registration = SzLogging.registerCallback("DEBUG", onRecord);
   // ...
 } // unregistered here
 ```
