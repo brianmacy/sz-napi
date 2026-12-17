@@ -754,7 +754,7 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
 
   // -- Child processes: uncaught exceptions, workers, GC, verboseLogging ----------
 
-  test('a throwing callback is an uncaughtException and delivery continues', () => {
+  test('a throwing callback with an uncaughtException handler: delivery continues', () => {
     const run = child(`
       let calls = 0;
       const errors = [];
@@ -772,6 +772,114 @@ describeIfRuntime('SzLogging (native libSzLogging)', () => {
     expect(run.status).toBe(0);
     expect(run.result.errors).toEqual(['callback failed']);
     expect(run.result.calls).toBeGreaterThan(1);
+  });
+
+  test('a throwing callback with no uncaughtException handler exits the process (Node.js default)', () => {
+    const run = child(`
+      let calls = 0;
+      SzLogging.registerCallback('TRACE', () => {
+        calls += 1;
+        throw new Error('callback failed');
+      });
+      runEngine('sz-logging-throw-unhandled');
+      setTimeout(() => console.log(JSON.stringify({ calls })), 1000);
+    `);
+    expect(run.signal).toBeNull();
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('callback failed');
+    expect(run.result).toBeUndefined(); // exited at the first throw, before the timer
+  });
+
+  // -- Release: sz-rust-sdk#68 drops a deactivated closure once idle, on whichever thread ------
+
+  /** Child-process preamble: `track(name)` returns a fresh callback whose collection is recorded,
+   * and `collect(done)` forces GC until `done()` (or a bound). Needs `--expose-gc`. */
+  const TRACK = `
+    const collected = new Set();
+    const registry = new FinalizationRegistry((name) => collected.add(name));
+    function track(name) {
+      const callback = () => {};
+      registry.register(callback, name);
+      return callback;
+    }
+    async function collect(done) {
+      for (let i = 0; i < 100 && !done(); i += 1) {
+        global.gc();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+  `;
+
+  test('unregistered and replaced default callbacks are released; leaked ones are not', () => {
+    const run = child(
+      `${TRACK}
+      const unregistered = SzLogging.registerCallback('TRACE', track('unregistered'));
+      const leaked = SzLogging.registerCallback('TRACE', track('leaked'));
+      SzLogging.setDefaultCallback('TRACE', track('replacedDefault'));
+      runEngine('sz-logging-release'); // records queued for all three
+      unregistered.unregister();
+      leaked.leak();
+      SzLogging.setDefaultOutput({ type: 'NULL' }); // replaces the default callback
+      (async () => {
+        await collect(() => collected.size >= 2);
+        await collect(() => false); // the same chance for the leaked callback
+        console.log(JSON.stringify({ collected: [...collected].sort() }));
+      })();
+    `,
+      ['--expose-gc'],
+    );
+    expect(run.signal).toBeNull();
+    expect(run.status).toBe(0);
+    expect(run.result.collected).toEqual(['replacedDefault', 'unregistered']);
+  });
+
+  test("a default callback replaced from a worker is released off its own JS thread", () => {
+    const run = child(
+      `${TRACK}
+      const { Worker } = require('worker_threads');
+      SzLogging.setDefaultCallback('TRACE', track('mainDefault'));
+      runEngine('sz-logging-release-worker');
+      // The worker replaces main's default callback: its closure is dropped on the worker thread
+      // while main's JS environment is alive.
+      const worker = new Worker(
+        "require(require('worker_threads').workerData).SzLogging.setDefaultOutput({ type: 'NULL' });",
+        { eval: true, workerData: ${JSON.stringify(sdkPath)} },
+      );
+      worker.on('exit', async (code) => {
+        await collect(() => collected.has('mainDefault'));
+        console.log(JSON.stringify({ code, collected: [...collected] }));
+      });
+    `,
+      ['--expose-gc'],
+    );
+    expect(run.signal).toBeNull();
+    expect(run.status).toBe(0);
+    expect(run.result).toEqual({ code: 0, collected: ['mainDefault'] });
+  });
+
+  test("an exited worker's default callback is released from the main thread after its teardown", () => {
+    const run = child(`
+      const { Worker } = require('worker_threads');
+      const worker = new Worker(
+        "require(require('worker_threads').workerData).SzLogging.setDefaultCallback('TRACE', () => {});",
+        { eval: true, workerData: ${JSON.stringify(sdkPath)} },
+      );
+      worker.on('exit', (code) => {
+        runEngine('sz-logging-dead-worker-default'); // records reach the dead worker's callback
+        SzLogging.setDefaultOutput({ type: 'NULL' }); // drops its closure here, on main
+        const records = [];
+        const registration = SzLogging.registerCallback('INFO', (r) => records.push(r));
+        runEngine('sz-logging-after-dead-worker-default');
+        registration.unregister();
+        settle(() => records.length).then(() => {
+          console.log(JSON.stringify({ code, records: records.length }));
+        });
+      });
+    `);
+    expect(run.signal).toBeNull();
+    expect(run.status).toBe(0);
+    expect(run.result.code).toBe(0);
+    expect(run.result.records).toBeGreaterThan(0);
   });
 
   test('a worker that exits without unregistering: no crash, level stays pinned, main keeps working', () => {

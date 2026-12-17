@@ -208,15 +208,18 @@ export declare class SzLogging {
    * Makes `callback` the default output, at `options.minLevel` and in `options.format`.
    *
    * There is no handle: the callback stays until `setDefaultOutput` or another
-   * `setDefaultCallback` replaces it. On Senzing 4.5.0 a replaced callback is leaked (there is
-   * no release hook), so set it once. It does not keep the process alive. `options.maxQueued`
-   * caps its queue; the dropped count is not observable (there is no handle).
+   * `setDefaultCallback` replaces it; the replaced callback is released once no invocation is
+   * running it. It does not keep the process alive. `options.maxQueued` caps its queue; the
+   * dropped count is not observable (there is no handle). On Senzing 4.5.0 with several logging
+   * threads, use the `'BARE'`, `'LEGACY'` or `'JSONL'` format, not `'DEFAULT'` (native's default
+   * callback sink is unlocked and its `'DEFAULT'` formatter is not thread-safe).
    */
   static setDefaultCallback(options: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL' | 'OFF' | SzLogCallbackOptions, callback: (record: SzLogRecord) => void): void
   /**
    * Sets the default output. On Senzing 4.5.0 the default format resets to `'LEGACY'`, so call
-   * `setDefaultFormat` after this. A `'FILE'` output is opened for append first (creating
-   * missing parent directories) and throws `SzBadInputError` if it cannot be opened.
+   * `setDefaultFormat` after this. A `'FILE'` output is first opened as native opens it (write,
+   * create, truncate; creating missing parent directories) and throws `SzBadInputError` if it
+   * cannot be opened (for example an append-only file); the previous output is kept.
    */
   static setDefaultOutput(output: SzLogOutput): void
   /**
@@ -254,8 +257,9 @@ export declare class SzLogRegistration {
   /**
    * Unregisters the callback. Calling it again does nothing.
    *
-   * On Senzing 4.5.0, call it only while no engine threads run (before the first engine
-   * initialization or after `destroy()`). Records already queued are still delivered.
+   * On Senzing 4.5.0, call it only while no Senzing threads run (before the first initialization
+   * of any subsystem or after `destroy()`). Records already queued are still delivered. The JS
+   * callback is released once no native invocation is running it.
    */
   unregister(): void
   /** Keeps the callback registered for the rest of the process, with no way to remove it. */

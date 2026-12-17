@@ -121,11 +121,14 @@ export declare class SzExportIterator {
  * then.
  *
  * **Senzing 4.5.0 usage rule** (documented, not enforced): change registrations, the default
- * callback, the default output or the default format only while no engine threads run: before
- * the first engine initialization (`getEngine()`, `getDiagnostic()`, `reinitialize()`) or after
- * `destroy()`. `setDefaultLogLevel` and `getEffectiveLogLevel` are safe at any time. The rule
- * follows engine threads, not an environment object: register before init, unregister after
- * destroy.
+ * callback, the default output or the default format only while no Senzing threads run: before
+ * the first initialization of any subsystem (`getEngine()`, `getDiagnostic()`,
+ * `getConfigManager()`, `getProduct()` or `reinitialize()`) or after `destroy()`. Breaking the
+ * rule is undefined behavior inside native (4.5.0 rebuilds its sink list unlocked while logging
+ * threads use it); the SDK keeps its own memory valid but cannot make native safe.
+ * `setDefaultLogLevel` and `getEffectiveLogLevel` are safe at any time, also while Senzing threads
+ * log. The rule follows Senzing threads, not an environment object: register before init,
+ * unregister after destroy.
  *
  * @example Register before the engine starts, unregister after destroy
  * ```typescript
@@ -147,14 +150,15 @@ export declare class SzExportIterator {
  * engine call arrives after that call returns. The queue is unbounded unless the callback's
  * options set `maxQueued` (records over the cap are dropped and counted, see
  * `SzLogRegistration.getDropped`). For `TRACE` during bulk loads prefer a `'FILE'` default
- * output to a JS callback. An exception thrown by a callback is reported as an uncaught
- * exception (`process.on('uncaughtException')`), and delivery continues.
+ * output to a JS callback. An exception thrown by a callback is an uncaught exception: with no
+ * `process.on('uncaughtException')` handler Node.js exits the process (its default); with one,
+ * the handler receives it and delivery continues.
  *
  * **Re-entrancy:** a JS callback runs on the event loop, not on native's logging stack, so
  * unlike in Rust it may unregister its own registration, call `registerCallback`, the
  * `setDefault*` methods or the engine. Records already queued when a registration is
  * unregistered (even from inside its own callback) are still delivered. On Senzing 4.5.0 the
- * usage rule above still applies to these calls while engine threads run.
+ * usage rule above still applies to these calls while Senzing threads run.
  *
  * **Worker threads:** a registration delivers to the worker that made it. Unregister it before
  * the worker exits: once the worker's JS environment is gone the registration can no longer be
@@ -162,7 +166,9 @@ export declare class SzExportIterator {
  * the effective level at or below its `minLevel`.
  *
  * **Process lifetime:** registrations and default callbacks never keep the Node.js process
- * alive; records still queued when the process exits are discarded.
+ * alive; records still queued when the process exits are discarded. Each callback leaves two
+ * words that native may still reach (Senzing 4.5.0 does not wait for running invocations when it
+ * unregisters); they are never freed, on purpose, and a leak checker may report them at exit.
  */
 export declare class SzLogging {
   /** Not constructible: `SzLogging` is a static class (`new SzLogging()` throws `TypeError`). */
@@ -177,7 +183,7 @@ export declare class SzLogging {
    * effective level to `minLevel` if needed.
    *
    * The registration is removed by `unregister()` or by disposal (`using registration = ...`).
-   * Garbage collection never unregisters (it could run while engine threads log): a
+   * Garbage collection never unregisters (it could run while Senzing threads log): a
    * registration dropped without `unregister()` stays registered for the rest of the process,
    * and the SDK emits a process warning (code `SZ_LOG_REGISTRATION_COLLECTED`) when it is
    * collected. Call `leak()` to keep a registration on purpose without the warning.
@@ -221,10 +227,15 @@ export declare class SzLogging {
    * Makes `callback` the default output, at `minLevel` and in `format` (default `'BARE'`).
    *
    * There is no handle: the callback stays until `setDefaultOutput` or another
-   * `setDefaultCallback` replaces it. On Senzing 4.5.0 a replaced callback is leaked (no
-   * release hook), so set it once. `setDefaultLogLevel` changes its level later.
-   * `maxQueued` caps its queue as for `registerCallback`; with no handle, the dropped count is
-   * not observable.
+   * `setDefaultCallback` replaces it; the replaced callback is released once no native invocation
+   * is running it. `setDefaultLogLevel` changes its level later. `maxQueued` caps its queue as for
+   * `registerCallback`; with no handle, the dropped count is not observable.
+   *
+   * On Senzing 4.5.0, use the `'BARE'` (default), `'LEGACY'` or `'JSONL'` format here, not
+   * `'DEFAULT'`: native's default callback sink is unlocked and its `'DEFAULT'` formatter rewrites
+   * shared state per record, so several logging threads race on it (torn timestamps; formally
+   * undefined behavior). Registered callbacks and the stderr, stdout, file and null outputs are
+   * unaffected. Senzing v5 fixes this race.
    *
    * @example
    * ```typescript
@@ -238,9 +249,9 @@ export declare class SzLogging {
    * Sets the default output. The default level is kept; on Senzing 4.5.0 the default format
    * resets to `'LEGACY'`, so call `setDefaultFormat` **after** this.
    *
-   * A `'FILE'` output is first opened for append (creating missing parent directories, as
-   * native does) and throws `SzBadInputError` naming the path if it cannot be opened; the
-   * previous output is kept. A file output is flushed when the output is replaced or at process
+   * A `'FILE'` output is first opened as native opens it (write, create, truncate; creating
+   * missing parent directories) and throws `SzBadInputError` naming the path if it cannot be
+   * opened, for example an append-only file; the previous output is kept. A file output is flushed when the output is replaced or at process
    * exit; on Senzing 4.5.0 `destroy()` does not flush it, so call `setDefaultOutput(...)` after
    * `destroy()` before reading the file.
    *
@@ -456,9 +467,9 @@ declare module './index' {
   interface SzLogRegistration {
     /**
      * Unregisters the callback; calling it again does nothing. Records already queued are still
-     * delivered. Allowed from inside the registration's own callback. On Senzing 4.5.0 call it
-     * only while no engine threads run (before the first engine initialization or after
-     * `destroy()`).
+     * delivered, and the callback is released once no native invocation is running it. Allowed
+     * from inside the registration's own callback. On Senzing 4.5.0 call it only while no Senzing
+     * threads run (before the first initialization of any subsystem or after `destroy()`).
      */
     unregister(): void;
 

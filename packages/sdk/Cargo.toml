@@ -8,11 +8,13 @@ license = "Apache-2.0"
 crate-type = ["cdylib"]
 
 [dependencies]
-napi = { version = "3", features = ["napi9"] }
+# Exact: `JsTarget` (src/logging.rs) relies on napi-rs internals (Drop skips an aborted handle; the
+# teardown finalizer takes the write lock). Re-check `JsTarget` on every napi bump.
+napi = { version = "=3.16.2", features = ["napi9"] }
 napi-derive = "3"
-# main after brianmacy/sz-rust-sdk#67 (static SzLogging, independent of the environment); also
-# takes #59 (log 0.4.35), #61 (thiserror dropped) and #63 (config-ID init, diagnostic init/reinit).
-sz-rust-sdk = { git = "https://github.com/brianmacy/sz-rust-sdk", rev = "12302cdebc5aac65088b0d8bf18ecc49e40687ea" }
+# main after brianmacy/sz-rust-sdk#68 (v4 logging use-after-free fix: never-freed callback shells,
+# serialized sink calls); #67 made SzLogging static, independent of the environment.
+sz-rust-sdk = { git = "https://github.com/brianmacy/sz-rust-sdk", rev = "0ebbb2557067d3caeb81a459194e3bfe9598e774" }
 serde_json = "1.0"
 
 [build-dependencies]

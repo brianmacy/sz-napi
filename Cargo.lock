@@ -383,7 +383,7 @@ dependencies = [
 [[package]]
 name = "sz-rust-sdk"
 version = "4.5.0"
-source = "git+https://github.com/brianmacy/sz-rust-sdk?rev=12302cdebc5aac65088b0d8bf18ecc49e40687ea#12302cdebc5aac65088b0d8bf18ecc49e40687ea"
+source = "git+https://github.com/brianmacy/sz-rust-sdk?rev=0ebbb2557067d3caeb81a459194e3bfe9598e774#0ebbb2557067d3caeb81a459194e3bfe9598e774"
 dependencies = [
  "bitflags",
  "hex",

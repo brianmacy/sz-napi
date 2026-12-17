@@ -7,8 +7,8 @@ Demonstrates Senzing native logging (`SzLogging`, Senzing 4.5.0+) from Node.js:
   raised and lowered with `setDefaultLogLevel` while the engine runs (safe at any time).
 - **No environment needed:** `SzLogging` is a static class (`SzLogging.registerCallback(...)`),
   independent of the environment; the environment uses whatever logging is configured.
-- **The Senzing 4.5.0 usage rule:** callbacks and the default output are set up before the engine
-  is initialized and removed after `destroy()`.
+- **The Senzing 4.5.0 usage rule:** callbacks and the default output are set up before the first
+  initialization of any subsystem (here the config manager) and removed after `destroy()`.
 - **Asynchronous delivery:** native calls the callbacks on the thread that logs; the SDK queues the
   records without blocking it, and they reach JavaScript on the next turns of the event loop.
 

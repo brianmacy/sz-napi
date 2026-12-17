@@ -5,7 +5,8 @@
  * - SzLogging is a static class: no logging object and no environment needed
  * - Registering a callback with a minimum level and a format
  * - Records arrive asynchronously on the JS thread (after the engine call that logged them)
- * - Senzing 4.5.0 rule: register before the engine is initialized, unregister after destroy
+ * - Senzing 4.5.0 rule: register before the first initialization (config manager, engine,
+ *   diagnostic or product), unregister after destroy
  *
  * Usage: npx tsx index.ts
  */

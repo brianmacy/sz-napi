@@ -7,8 +7,8 @@
  *   setDefaultLogLevel (safe at any time, on every Senzing version)
  * - SzLogging is a static class that needs no environment: logging is set up before
  *   new SzEnvironment(...)
- * - The Senzing 4.5.0 usage rule: set up logging before the engine is initialized and
- *   unregister after destroy()
+ * - The Senzing 4.5.0 usage rule: set up logging before the first initialization (config
+ *   manager, engine, diagnostic or product) and unregister after destroy()
  *
  * Records are delivered asynchronously on the JS thread, so the example waits for the queue to
  * drain before reading what the callbacks received.
@@ -42,7 +42,7 @@ const settings = JSON.stringify({
 if (existsSync(dbPath)) unlinkSync(dbPath);
 execSync(`sqlite3 "${dbPath}" < "${schemaPath}"`);
 
-// -- Logging setup: before the engine is initialized (Senzing 4.5.0 rule) -------
+// -- Logging setup: before the first initialization (Senzing 4.5.0 rule) --------
 // 1. Module statistics: every record at TRACE and above, counted per module and level.
 const stats = new Map<string, number>();
 const registration = SzLogging.registerCallback(SzLogLevel.Trace, (record: SzLogRecord) => {
