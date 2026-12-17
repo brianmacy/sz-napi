@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 # Exact: `JsTarget` (src/logging.rs) relies on napi-rs internals (Drop skips an aborted handle; the
 # teardown finalizer takes the write lock). Re-check `JsTarget` on every napi bump.
-napi = { version = "=3.16.2", features = ["napi9"] }
+napi = { version = "=3.16.3", features = ["napi9"] }
 napi-derive = "3"
 # main after brianmacy/sz-rust-sdk#68 (v4 logging use-after-free fix: never-freed callback shells,
 # serialized sink calls); #67 made SzLogging static, independent of the environment.
