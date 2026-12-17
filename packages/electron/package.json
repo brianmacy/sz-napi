@@ -2,7 +2,7 @@
   "name": "@senzing/electron",
   "version": "4.5.0-2",
   "license": "Apache-2.0",
-  "description": "Electron IPC bridge for @senzing/sdk \u2014 runs SDK in a worker thread, exposes via contextBridge",
+  "description": "Electron IPC bridge for @senzing/sdk — runs SDK in a worker thread, exposes via contextBridge",
   "main": "dist/main/index.js",
   "exports": {
     ".": "./dist/main/index.js",
@@ -41,7 +41,7 @@
     "@senzing/trpc": "file:../trpc",
     "@senzing/types": "file:../types",
     "@types/node": "^26",
-    "electron": "^45",
+    "electron": "^45.5.0",
     "typescript": "^7",
     "vitest": "^5.0.1"
   },
