@@ -118,7 +118,9 @@ impl Drop for JsTarget {
             if !raw.is_null() {
                 // SAFETY: not aborted, checked under the write lock while this `Arc` is alive, so
                 // Node.js has not finalized `raw`: its teardown finalizer blocks on this lock. The
-                // closure acquired `raw` once (at creation) and this is its only release. Release
+                // closure acquired `raw` once (at creation) and this is its only explicit release
+                // (on Node <= 22 a `call()` made after closing began already dropped the count, and
+                // this release then returns `napi_invalid_arg`, which is harmless). Release
                 // (not abort) keeps delivering records already queued. The status is not checked:
                 // a destructor on an arbitrary thread can do nothing with it (napi-rs does the same).
                 let _ = unsafe {
